@@ -15,44 +15,51 @@ from .tach import config_path
 def _parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
         prog="tach-signatures",
-        description="Check the Python call signatures exposed by Tach interfaces.",
-        epilog="Optional backends: tach-signatures griffe --help / tach-signatures pidiff --help",
+        description="Check Python APIs for breaking changes.",
     )
-    cli.add_argument("--repo", type=Path, default=Path.cwd(), help="Git repository directory")
-    cli.add_argument("--base", required=True, help="previous Git commit, branch, or tag")
-    cli.add_argument("--head", default="WORKTREE", help="new Git ref (default: WORKTREE)")
-    cli.add_argument(
+    commands = cli.add_subparsers(dest="command", required=True)
+    git = commands.add_parser(
+        "git",
+        help="compare Tach interfaces across Git snapshots",
+        description="Check Python call signatures exposed by Tach interfaces across Git snapshots.",
+    )
+    commands.add_parser("griffe", help="run the optional Griffe package checker")
+    commands.add_parser("pidiff", help="run the optional pidiff package checker")
+    git.add_argument("--repo", type=Path, default=Path.cwd(), help="Git repository directory")
+    git.add_argument("--base", required=True, help="previous Git commit, branch, or tag")
+    git.add_argument("--head", default="WORKTREE", help="new Git ref (default: WORKTREE)")
+    git.add_argument(
         "--tach-config",
         action="append",
         default=[],
         metavar="PATH",
         help="repository-relative config path, repeatable (default: discover)",
     )
-    cli.add_argument(
+    git.add_argument(
         "--mode",
         choices=("warn", "signal", "enforce"),
         default="warn",
         help="warn only, signal all breakages, or require a sufficient bump",
     )
-    cli.add_argument(
+    git.add_argument(
         "--bump",
         choices=("major", "minor"),
         default="major",
         help="minimum acceptable numeric release-line bump (default: major)",
     )
-    cli.add_argument(
+    git.add_argument(
         "--version-hook",
         metavar="COMMAND",
         help="executable that reads a JSON request and returns a version decision",
     )
-    cli.add_argument(
+    git.add_argument(
         "--hook-arg",
         action="append",
         default=[],
         metavar="ARG",
         help="argument to the version hook, repeatable",
     )
-    cli.add_argument("--format", choices=("text", "json"), default="text")
+    git.add_argument("--format", choices=("text", "json"), default="text")
     return cli
 
 

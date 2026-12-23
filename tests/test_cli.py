@@ -54,7 +54,7 @@ def repo(tmp_path):
 
 
 def check(repo, capsys, *args, base="HEAD", status=0):
-    assert main(["--repo", str(repo), "--base", base, "--format", "json", *args]) == status
+    assert main(["git", "--repo", str(repo), "--base", base, "--format", "json", *args]) == status
     return json.loads(capsys.readouterr().out)
 
 
@@ -280,6 +280,7 @@ def test_hook_failure_is_distinct_from_findings(repo, capsys):
     assert (
         main(
             [
+                "git",
                 "--repo",
                 str(repo),
                 "--base",
@@ -298,9 +299,9 @@ def test_hook_failure_is_distinct_from_findings(repo, capsys):
 def test_missing_config_and_invalid_git_ref_are_errors(repo, capsys):
     write(repo, "readme", "hello\n")
     commit(repo)
-    assert main(["--repo", str(repo), "--base", "HEAD"]) == 2
+    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 2
     assert "no tach.toml" in capsys.readouterr().err
-    assert main(["--repo", str(repo), "--base", "no-such-ref"]) == 2
+    assert main(["git", "--repo", str(repo), "--base", "no-such-ref"]) == 2
     assert "Needed a single revision" in capsys.readouterr().err
 
 
@@ -308,10 +309,26 @@ def test_text_findings_go_to_stderr(repo, capsys):
     project(repo)
     commit(repo)
     write(repo, "src/api.py", "def send(): pass\n")
-    assert main(["--repo", str(repo), "--base", "HEAD"]) == 0
+    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 0
     output = capsys.readouterr()
     assert output.out == ""
     assert "warning [signature-changed] api.send" in output.err
+
+
+def test_git_options_belong_to_git_subcommand(capsys):
+    with pytest.raises(SystemExit) as top_help:
+        main(["--help"])
+    assert top_help.value.code == 0
+    top_output = capsys.readouterr().out
+    assert "{git,griffe,pidiff}" in top_output
+    assert "--base" not in top_output
+    with pytest.raises(SystemExit) as git_help:
+        main(["git", "--help"])
+    assert git_help.value.code == 0
+    assert "--base" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as missing_command:
+        main(["--base", "HEAD"])
+    assert missing_command.value.code == 2
 
 
 @pytest.mark.parametrize("name", ["griffe", "pidiff"])

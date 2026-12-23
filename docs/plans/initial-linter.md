@@ -20,6 +20,8 @@ the public surface, compatibility rules, and release policy. Work lives on
   approval when versions are assigned later.
 - [x] Make native Griffe and pidiff workflows opt-in through independent
   install extras. Keep both outside the default install.
+- [x] Put Git snapshot options under `tach-signatures git` and document
+  post-merge notifications for GitHub Actions and GitLab CI.
 - [x] Verify the branch on Python 3.11 and the current Python, run the style
   checks, and build the distribution.
 

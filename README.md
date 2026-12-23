@@ -11,9 +11,9 @@ Git and Python 3.11 or newer are required. Run with a Python version that can
 parse the source grammar used by the project being checked.
 
 ```sh
-tach-signatures --base v1.4.0
-tach-signatures --base origin/main --head HEAD --mode enforce
-tach-signatures --base origin/main --head HEAD --mode signal --format json
+tach-signatures git --base v1.4.0
+tach-signatures git --base origin/main --head HEAD --mode enforce
+tach-signatures git --base origin/main --head HEAD --mode signal --format json
 ```
 
 `--base` is the old commit, branch, or tag. `--head` defaults to the working
@@ -82,6 +82,10 @@ versioned JSON report on stdout. CI can use `breaking` or exit 1 in signal mode
 to route a notification, and review can use warning mode even if versions will
 only exist after merge.
 
+For monorepos that assign versions after merging, see the
+[GitHub Actions and GitLab CI notification examples](docs/post-merge-ci.md).
+They show how to notify package subscribers on the merge or after publication.
+
 By default the check finds the nearest `pyproject.toml` for each affected
 file in each snapshot and reads `[project].version`. Independently versioned
 packages in a monorepo are checked separately. The first numeric component
@@ -94,7 +98,7 @@ release recommendation. Use a hook for a different version convention.
 ### Provide version discovery and a custom policy
 
 ```sh
-tach-signatures --base origin/main --head HEAD --mode enforce \
+tach-signatures git --base origin/main --head HEAD --mode enforce \
   --version-hook python --hook-arg ci/release_policy.py
 ```
 

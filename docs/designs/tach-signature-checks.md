@@ -38,6 +38,12 @@ The default policy uses the nearest package manifest on each side. A hook
 can replace that policy and use external versions or release decisions.
 Advisory, signal and enforcement modes use the same findings.
 
+The CLI uses `tach-signatures git` for Git snapshots, so `--base` and `--head`
+belong to the command that compares Git refs. The
+[post-merge CI guide](../post-merge-ci.md)
+shows how CI can use signal mode to notify downstream users before a version
+exists or attach the findings to a published release.
+
 The first 33 offline tests passed, including command dispatch to both optional
 backends. Review of the first implementation found two potential false
 positives. Moving a unique import path between source roots looked like a
@@ -51,7 +57,7 @@ uses `regexrs-py` for the same underlying Rust regex syntax lapsed uses.
 
 ## Verified behavior
 
-The 37 final tests passed on Python 3.11 and 3.14. Ruff, privata,
+The original 37 tests passed on Python 3.11 and 3.14. Ruff, privata,
 `deadcode src --tach-config tach.toml`, and `uv build` passed. A default
 install contained neither optional backend. See the
 [implementation plan](../plans/initial-linter.md#acceptance-checks) for the
@@ -63,3 +69,10 @@ local wheels versioned `1.0.0` and `1.0.1`, proposed `2.0.0`, and its exit
 status `99` was preserved. pidiff 1.x uses POSIX virtual environment paths
 and needs `pkg_resources` in the environments it creates. The optional
 backend seeds a compatible setuptools version for that workflow.
+
+After moving snapshot options to the `git` subcommand, all 38 tests passed
+on Python 3.14. Both documented CI examples parsed as YAML. A Linux smoke
+test ran their shared script against real Git commits and verified no
+notification on a clean comparison, immediate notification on a break,
+deferred notification with a saved JSON report, and error propagation for
+an invalid ref.
