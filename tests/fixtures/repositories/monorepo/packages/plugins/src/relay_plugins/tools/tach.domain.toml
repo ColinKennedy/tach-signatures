@@ -1,0 +1,3 @@
+[[interfaces]]
+from = ["registry"]
+expose = ["*Registry._register"]
