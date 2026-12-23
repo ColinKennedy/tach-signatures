@@ -11,17 +11,16 @@ from .tach import selections
 
 @dataclass(frozen=True)
 class Finding:
-    # The CLI also reads fields through the serialized report.
     config: str
     symbol: str
-    code: str  # noqa: DC06
+    code: str
     reasons: list[str]
     old_file: str
     old_line: int
-    old_signature: str  # noqa: DC06
+    old_signature: str
     new_file: str | None = None
     new_line: int | None = None
-    new_signature: str | None = None  # noqa: DC06
+    new_signature: str | None = None
 
 
 def _config_files(base: Snapshot, head: Snapshot, specified: list[str]) -> list[str]:
@@ -47,6 +46,9 @@ def _surface(tree: Snapshot, config: str) -> dict[tuple[str, str, str], list[Sig
 
 
 def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]:
+    def change_count(result: tuple[list[str], Signature]) -> int:
+        return len(result[0])
+
     findings = []
     for config in _config_files(base, head, configs):
         old, new = _surface(base, config), _surface(head, config)
@@ -59,7 +61,7 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
         }
         for (root, module, qualified), previous in sorted(old.items()):
             candidates = new.get((root, module, qualified)) or relocated.get(
-                (module, qualified), ()
+                (module, qualified), []
             )
             symbol = f"{module}.{qualified}" if module else qualified
             new_overloads = [item for item in candidates if item.overload]
@@ -88,7 +90,7 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
                 for group in groups:
                     if group:
                         comparisons = [(differences(before, after), after) for after in group]
-                        reasons, after = min(comparisons, key=lambda result: len(result[0]))
+                        reasons, after = min(comparisons, key=change_count)
                     else:
                         after = candidates[0]
                         reasons = ["implementation signature removed"]

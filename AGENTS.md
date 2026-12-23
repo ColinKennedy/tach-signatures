@@ -12,3 +12,8 @@ The supported interface is the CLI. Keep the Python API empty in
 
 Run `uv run pytest` for the offline suite. Run `uv run --all-extras pytest`
 to exercise the optional package backends too.
+
+Run `uv run --locked ruff check .`, `uv run --locked mypy --strict`,
+`uv run --locked privata`, and
+`uv run --locked deadcode src --tach-config tach.toml` before opening a PR.
+The mypy configuration rejects `Any` in application code.

@@ -3,9 +3,11 @@
 import posixpath
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import PurePosixPath
+from typing import TypeVar, cast
 
 from regex_rs import Regex, RegexError, escape
 
@@ -20,16 +22,18 @@ def config_path(parent: str, value: str) -> str:
     return result
 
 
-def table(tree: Snapshot, path: str) -> dict:
+def table(tree: Snapshot, path: str) -> dict[str, object]:
     try:
-        return tomllib.loads(tree.read(path).decode("utf-8"))
+        data: dict[str, object] = tomllib.loads(tree.read(path).decode("utf-8"))
+        return data
     except (UnicodeError, ValueError) as error:
         raise CheckError(f"{tree.ref}:{path}: {error}") from error
 
 
 def _strings(value: object) -> tuple[str, ...]:
     if isinstance(value, list):
-        return tuple(item for item in value if isinstance(item, str))
+        items: list[object] = value
+        return tuple(item for item in items if isinstance(item, str))
     return ()
 
 
@@ -45,6 +49,10 @@ def _closest_root(file: str, roots: tuple[str, ...]) -> str | None:
     return next((root for root in roots if _relative(file, root) is not None), None)
 
 
+def _root_order(root: str) -> tuple[int, str]:
+    return -len(PurePosixPath(root).parts), root
+
+
 def _module_name(file: str) -> str:
     if file == "__init__.py":
         return ""
@@ -55,7 +63,15 @@ def _module_name(file: str) -> str:
     return file.replace("/", ".")
 
 
-@cache
+_Pattern = TypeVar("_Pattern", bound=Regex | None)
+
+
+def _cache_pattern(function: Callable[[str], _Pattern]) -> Callable[[str], _Pattern]:
+    cached: Callable[[str], _Pattern] = cache(function)
+    return cached
+
+
+@_cache_pattern
 def _dotted(pattern: str) -> Regex:
     parts = [
         ".*" if part == "**" else escape(part).replace(r"\*", "[^.]*")
@@ -64,7 +80,7 @@ def _dotted(pattern: str) -> Regex:
     return Regex(r"^(?:" + r"\.".join(parts) + ")$")
 
 
-@cache
+@_cache_pattern
 def _regex(pattern: str) -> Regex | None:
     try:
         return Regex(f"^(?:{pattern})$")
@@ -73,7 +89,7 @@ def _regex(pattern: str) -> Regex | None:
         return None
 
 
-@cache
+@_cache_pattern
 def _member_glob(pattern: str) -> Regex | None:
     """Translate the case-sensitive wildcard syntax used by lapsed members."""
     parts = ["(?s)^"]
@@ -126,15 +142,19 @@ class Interface:
         return False
 
 
-def _interfaces(data: dict, domain: str | None = None) -> tuple[Interface, ...]:
+def _interfaces(data: dict[str, object], domain: str | None = None) -> tuple[Interface, ...]:
     entries = data.get("interfaces")
     if not isinstance(entries, list):
         return ()
     result = []
-    for entry in entries:
-        if not isinstance(entry, dict) or not (expose := _strings(entry.get("expose"))):
+    items: list[object] = entries
+    for entry in items:
+        if not isinstance(entry, dict):
             continue
-        raw = entry.get("from")
+        fields = cast(dict[object, object], entry)
+        if not (expose := _strings(fields.get("expose"))):
+            continue
+        raw = fields.get("from")
         sources = _strings(raw) if isinstance(raw, list) else None
         if sources is not None and domain is not None:
             sources = tuple(_resolve_domain_module(domain, source) for source in sources)
@@ -170,7 +190,7 @@ def selections(tree: Snapshot, config: str) -> dict[str, Selection]:
     roots = tuple(
         sorted(
             {config_path(parent, value) for value in configured or (".",)},
-            key=lambda root: (-len(PurePosixPath(root).parts), root),
+            key=_root_order,
         )
     )
     literal_root = config_path(parent, "src")
@@ -188,8 +208,8 @@ def selections(tree: Snapshot, config: str) -> dict[str, Selection]:
         if not matching_roots:
             continue
         domain_data = table(tree, file)
-        for root in matching_roots:
-            path = _relative(file, root)
+        for domain_source_root in matching_roots:
+            path = _relative(file, domain_source_root)
             assert path is not None
             directory = path.rpartition("/")[0]
             all_interfaces.extend(_interfaces(domain_data, directory.replace("/", ".")))

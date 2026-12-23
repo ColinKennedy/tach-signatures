@@ -8,8 +8,20 @@ from pathlib import Path
 
 from .check import compare
 from .git import CheckError, repository, snapshot
-from .policy import release_reports
+from .policy import ReleaseReport, release_reports
 from .tach import config_path
+
+
+class _GitOptions(argparse.Namespace):
+    repo: Path
+    base: str
+    head: str
+    tach_config: list[str]
+    mode: str
+    bump: str
+    version_hook: str | None
+    hook_arg: list[str]
+    format: str
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -28,10 +40,11 @@ def _parser() -> argparse.ArgumentParser:
     git.add_argument("--repo", type=Path, default=Path.cwd(), help="Git repository directory")
     git.add_argument("--base", required=True, help="previous Git commit, branch, or tag")
     git.add_argument("--head", default="WORKTREE", help="new Git ref (default: WORKTREE)")
+    empty: list[str] = []
     git.add_argument(
         "--tach-config",
         action="append",
-        default=[],
+        default=empty,
         metavar="PATH",
         help="repository-relative config path, repeatable (default: discover)",
     )
@@ -55,7 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     git.add_argument(
         "--hook-arg",
         action="append",
-        default=[],
+        default=empty,
         metavar="ARG",
         help="argument to the version hook, repeatable",
     )
@@ -100,24 +113,24 @@ def _run_backend(name: str, args: list[str]) -> int:
     ).returncode
 
 
-def _report_text(reports: list[dict], mode: str) -> None:
+def _report_text(reports: list[ReleaseReport], mode: str) -> None:
     for group in reports:
-        decision = group["decision"]
-        level = "error" if mode == "enforce" and decision["status"] != "satisfied" else "warning"
-        for item in group["findings"]:
-            file = item["new_file"] or item["old_file"]
-            line = item["new_line"] or item["old_line"]
-            print(f"{file}:{line}: {level} [{item['code']}] {item['symbol']}", file=sys.stderr)
-            for reason in item["reasons"]:
+        decision = group.decision
+        level = "error" if mode == "enforce" and decision.status != "satisfied" else "warning"
+        for item in group.findings:
+            file = item.new_file or item.old_file
+            line = item.new_line or item.old_line
+            print(f"{file}:{line}: {level} [{item.code}] {item.symbol}", file=sys.stderr)
+            for reason in item.reasons:
                 print(f"  {reason}", file=sys.stderr)
-            print(f"  old: {item['old_signature']}", file=sys.stderr)
-            if item["new_signature"] is not None:
-                print(f"  new: {item['new_signature']}", file=sys.stderr)
-        manifest = group["head_manifest"] or group["config"]
-        print(f"{manifest}: {decision['message']}", file=sys.stderr)
+            print(f"  old: {item.old_signature}", file=sys.stderr)
+            if item.new_signature is not None:
+                print(f"  new: {item.new_signature}", file=sys.stderr)
+        manifest = group.head_manifest or group.config
+        print(f"{manifest}: {decision.message}", file=sys.stderr)
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: _GitOptions) -> int:
     if args.base == "WORKTREE":
         raise CheckError("--base must be a Git commit, branch, or tag")
     if args.hook_arg and not args.version_hook:
@@ -129,26 +142,24 @@ def _run(args: argparse.Namespace) -> int:
     hook = [args.version_hook, *args.hook_arg] if args.version_hook else []
     reports = release_reports(base, head, findings, args.bump, hook)
     if args.format == "json":
-        print(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "base": {"ref": base.ref, "commit": base.commit},
-                    "head": {"ref": head.ref, "commit": head.commit},
-                    "mode": args.mode,
-                    "suggested_bump": args.bump,
-                    "breaking": bool(findings),
-                    "release_units": reports,
-                },
-                indent=2,
-            )
-        )
+        base_ref: dict[str, str | None] = {"ref": base.ref, "commit": base.commit}
+        head_ref: dict[str, str | None] = {"ref": head.ref, "commit": head.commit}
+        data: dict[str, object] = {
+            "schema_version": 1,
+            "base": base_ref,
+            "head": head_ref,
+            "mode": args.mode,
+            "suggested_bump": args.bump,
+            "breaking": bool(findings),
+            "release_units": [report.as_json() for report in reports],
+        }
+        print(json.dumps(data, indent=2))
     else:
         _report_text(reports, args.mode)
     if args.mode == "signal":
         return int(bool(findings))
     if args.mode == "enforce":
-        return int(any(group["decision"]["status"] != "satisfied" for group in reports))
+        return int(any(group.decision.status != "satisfied" for group in reports))
     return 0
 
 
@@ -157,7 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args and args[0] in {"griffe", "pidiff"}:
             return _run_backend(args[0], args[1:])
-        return _run(_parser().parse_args(args))
+        options = _GitOptions()
+        _parser().parse_args(args, namespace=options)
+        return _run(options)
     except (CheckError, OSError, PackageNotFoundError) as error:
         print(f"tach-signatures: {error}", file=sys.stderr)
         return 2

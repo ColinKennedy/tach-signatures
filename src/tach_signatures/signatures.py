@@ -3,7 +3,7 @@
 import ast
 from collections.abc import Iterator
 from dataclasses import dataclass
-from inspect import Parameter
+from enum import Enum, auto
 
 from .git import CheckError
 from .tach import Selection
@@ -15,23 +15,31 @@ def _expression(node: ast.AST | None) -> str | None:
     return ast.unparse(node) if node is not None else None
 
 
+class _ParameterKind(Enum):
+    POSITIONAL_ONLY = auto()
+    POSITIONAL_OR_KEYWORD = auto()
+    VAR_POSITIONAL = auto()
+    KEYWORD_ONLY = auto()
+    VAR_KEYWORD = auto()
+
+
 @dataclass(frozen=True)
 class Argument:
     name: str
-    kind: int
+    kind: _ParameterKind
     default: str | None
     annotation: str | None
 
     @property
     def keyword(self) -> bool:
-        return self.kind in {Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY}
+        return self.kind in {_ParameterKind.POSITIONAL_OR_KEYWORD, _ParameterKind.KEYWORD_ONLY}
 
     @property
     def positional(self) -> bool:
-        return self.kind in {Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD}
+        return self.kind in {_ParameterKind.POSITIONAL_ONLY, _ParameterKind.POSITIONAL_OR_KEYWORD}
 
 
-def _argument(node: ast.arg, kind: int, default: ast.expr | None = None) -> Argument:
+def _argument(node: ast.arg, kind: _ParameterKind, default: ast.expr | None = None) -> Argument:
     return Argument(node.arg, kind, _expression(default), _expression(node.annotation))
 
 
@@ -41,21 +49,21 @@ def _arguments(args: ast.arguments) -> tuple[Argument, ...]:
     result = [
         _argument(
             arg,
-            Parameter.POSITIONAL_ONLY
+            _ParameterKind.POSITIONAL_ONLY
             if index < len(args.posonlyargs)
-            else Parameter.POSITIONAL_OR_KEYWORD,
+            else _ParameterKind.POSITIONAL_OR_KEYWORD,
             default,
         )
         for index, (arg, default) in enumerate(zip(positional, defaults, strict=True))
     ]
     if args.vararg:
-        result.append(_argument(args.vararg, Parameter.VAR_POSITIONAL))
+        result.append(_argument(args.vararg, _ParameterKind.VAR_POSITIONAL))
     result.extend(
-        _argument(arg, Parameter.KEYWORD_ONLY, default)
+        _argument(arg, _ParameterKind.KEYWORD_ONLY, default)
         for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
     )
     if args.kwarg:
-        result.append(_argument(args.kwarg, Parameter.VAR_KEYWORD))
+        result.append(_argument(args.kwarg, _ParameterKind.VAR_KEYWORD))
     return tuple(result)
 
 
@@ -63,9 +71,9 @@ def _is_generator(function: _Node) -> bool:
     pending: list[ast.AST] = list(function.body)
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Yield | ast.YieldFrom):
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
             return True
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             pending.extend(ast.iter_child_nodes(node))
     return False
 
@@ -107,7 +115,8 @@ def _signature(node: _Node, file: str, names: set[str], in_class: bool) -> Signa
     if binding == "classmethod" and args and args[0].positional:
         args = args[1:]
     returns = _expression(node.returns)
-    generics = tuple(ast.unparse(param) for param in getattr(node, "type_params", ()))
+    parameters: tuple[ast.AST, ...] | list[ast.AST] = getattr(node, "type_params", ())
+    generics = tuple(ast.unparse(param) for param in parameters)
     generic_display = f"[{', '.join(generics)}]" if generics else ""
     display = f"{execution}{node.name}{generic_display}({ast.unparse(node.args)})"
     if returns is not None:
@@ -130,10 +139,10 @@ def _direct_statements(node: ast.AST) -> Iterator[ast.stmt]:
     for child in ast.iter_child_nodes(node):
         if isinstance(
             child,
-            ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Import | ast.ImportFrom,
+            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom),
         ):
             yield child
-        elif isinstance(child, ast.stmt | ast.ExceptHandler | ast.match_case):
+        elif isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
             yield from _direct_statements(child)
 
 
@@ -204,18 +213,18 @@ class _CallShape:
 
 def _call_shape(args: tuple[Argument, ...], count: int) -> _CallShape | None:
     positional = tuple(arg for arg in args if arg.positional)
-    varargs = next((arg for arg in args if arg.kind == Parameter.VAR_POSITIONAL), None)
+    varargs = next((arg for arg in args if arg.kind == _ParameterKind.VAR_POSITIONAL), None)
     excess = count - len(positional)
     if excess > 0 and varargs is None:
         return None
     filled = positional[:count]
     remaining = [arg for arg in args if arg not in filled]
-    if any(arg.kind == Parameter.POSITIONAL_ONLY and arg.default is None for arg in remaining):
+    if any(arg.kind == _ParameterKind.POSITIONAL_ONLY and arg.default is None for arg in remaining):
         return None
     keywords = {arg.name: arg for arg in remaining if arg.keyword}
     required = frozenset(name for name, arg in keywords.items() if arg.default is None)
     blocked = frozenset(arg.name for arg in filled if arg.keyword)
-    star = any(arg.kind == Parameter.VAR_KEYWORD for arg in args)
+    star = any(arg.kind == _ParameterKind.VAR_KEYWORD for arg in args)
     if varargs is not None and excess > 0:
         filled += (varargs,) * excess
     return _CallShape(filled, keywords, required, blocked, star)
@@ -248,16 +257,17 @@ def _layout_change(old: Signature, new: Signature) -> str | None:
                     f"arguments previously passed through **kwargs can bind to {', '.join(rebound)}"
                 )
         for before, after in zip(previous.positional, current.positional, strict=True):
-            if before.kind == after.kind == Parameter.VAR_POSITIONAL:
+            if before.kind == after.kind == _ParameterKind.VAR_POSITIONAL:
                 continue
             if (
-                before.kind == Parameter.POSITIONAL_ONLY
+                before.kind == _ParameterKind.POSITIONAL_ONLY
                 and after.positional
                 and (before.name == after.name or before.name not in new_positions)
             ):
                 continue
             if before.name != after.name or (
-                Parameter.VAR_POSITIONAL in (before.kind, after.kind) and before.kind != after.kind
+                _ParameterKind.VAR_POSITIONAL in (before.kind, after.kind)
+                and before.kind != after.kind
             ):
                 return f"positional argument {before.name} now binds to {after.name}"
     return None
@@ -278,13 +288,13 @@ def differences(old: Signature, new: Signature) -> list[str]:
     new_variadic = {
         arg.kind: arg
         for arg in new.args
-        if arg.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+        if arg.kind in (_ParameterKind.VAR_POSITIONAL, _ParameterKind.VAR_KEYWORD)
     }
     for index, old_arg in enumerate(old.args):
         counterpart = new_by_name.get(old_arg.name)
-        if old_arg.kind == Parameter.POSITIONAL_ONLY and index < len(new_positional):
+        if old_arg.kind == _ParameterKind.POSITIONAL_ONLY and index < len(new_positional):
             counterpart = new_positional[index]
-        elif old_arg.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD):
+        elif old_arg.kind in (_ParameterKind.VAR_POSITIONAL, _ParameterKind.VAR_KEYWORD):
             counterpart = new_variadic.get(old_arg.kind)
         if counterpart is None:
             continue

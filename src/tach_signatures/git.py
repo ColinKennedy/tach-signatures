@@ -36,10 +36,10 @@ class Snapshot:
             self.files = {}
             for entry in _git(root, "ls-tree", "-rz", commit).split(b"\0"):
                 if entry:
-                    metadata, name = entry.split(b"\t", 1)
+                    metadata, raw_name = entry.split(b"\t", 1)
                     mode, kind, oid = metadata.split()
                     if kind == b"blob" and mode in {b"100644", b"100755"}:
-                        self.files[os.fsdecode(name)] = oid.decode("ascii")
+                        self.files[os.fsdecode(raw_name)] = oid.decode("ascii")
 
     def _working_file(self, name: str) -> bool:
         file = self.root / name
@@ -56,7 +56,7 @@ class Snapshot:
         )
 
     def load(self, names: list[str]) -> None:
-        pending = list(dict.fromkeys(name for name in names if name not in self._cache))
+        pending = list({name: None for name in names if name not in self._cache})
         if not pending:
             return
         if self.commit is None:

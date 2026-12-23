@@ -143,3 +143,17 @@ uses POSIX virtual environment paths and installs the packages being checked.
 [pidiff checks the SemVer impact for pip-installable packages](https://rohanpm.github.io/pidiff/).
 
 Run the linter's offline regression tests with `uv run pytest`.
+
+## Repository checks and releases
+
+PRs targeting `master` run Ruff, strict mypy, privata, deadcode, and
+`tach-signatures git --mode enforce --bump major`. The API check compares the
+base with GitHub's proposed merge. A breaking change to an exposed callable
+requires a higher major version in `pyproject.toml`.
+
+When a PR merges into `master`, the release workflow builds the wheel and
+source distribution from the merged commit. For a new version, it tags that
+commit as `v<version>`, publishes the distributions to PyPI, then creates a
+GitHub release with the same files. If publishing fails after the tag is
+created, rerun the original release workflow to continue publishing that
+version. [PR checks and release setup](docs/designs/pr-checks-and-releases.md).

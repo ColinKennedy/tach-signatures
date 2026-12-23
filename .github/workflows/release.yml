@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  pull_request_target:
+    branches: [master]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build release distributions
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+      - name: Select the version from the merged commit
+        id: version
+        run: |
+          uv run --locked --no-dev python - <<'PY'
+          import os
+          import subprocess
+          import tomllib
+
+          from packaging.version import Version
+
+          with open("pyproject.toml", "rb") as manifest:
+              version = Version(tomllib.load(manifest)["project"]["version"])
+          if version.local is not None:
+              raise SystemExit("PyPI releases cannot have a local version label")
+
+          tag = f"v{version}"
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          existing = subprocess.run(
+              ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"],
+              check=False, capture_output=True, text=True,
+          )
+          if existing.returncode not in (0, 1):
+              raise SystemExit(existing.stderr)
+
+          publish = existing.returncode == 1 or existing.stdout.strip() == head
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"tag={tag}", file=output)
+              print(f"publish={str(publish).lower()}", file=output)
+              print(f"prerelease={str(version.is_prerelease).lower()}", file=output)
+          PY
+      - name: Build wheel and source distribution
+        if: steps.version.outputs.publish == 'true'
+        run: uv build
+      - uses: actions/upload-artifact@v7
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish to PyPI and GitHub
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ needs.build.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      MERGED_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      - name: Reserve the release tag
+        id: tag
+        shell: bash
+        run: |
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null) || draft=
+          if [[ "$draft" == false ]]; then
+            echo "Publish already completed for $RELEASE_TAG"
+            exit 0
+          fi
+
+          if gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
+            tagged_commit=$(gh api "repos/$GH_REPO/commits/$RELEASE_TAG" --jq '.sha')
+            if [[ "$tagged_commit" != "$MERGED_SHA" ]]; then
+              echo "$RELEASE_TAG is already assigned to $tagged_commit"
+              exit 0
+            fi
+          else
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f ref="refs/tags/$RELEASE_TAG" -f sha="$MERGED_SHA" >/dev/null
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        if: steps.tag.outputs.publish == 'true'
+        with:
+          name: distributions
+          path: dist/
+      - name: Publish to PyPI
+        if: steps.tag.outputs.publish == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+      - name: Publish the GitHub release
+        if: steps.tag.outputs.publish == 'true'
+        env:
+          EXISTING_DRAFT: ${{ steps.tag.outputs.draft }}
+        shell: bash
+        run: |
+          if [[ "$EXISTING_DRAFT" == true ]]; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+            gh release edit "$RELEASE_TAG" --verify-tag --draft=false
+            exit 0
+          fi
+          options=(--verify-tag --generate-notes)
+          if [[ "$PRERELEASE" == true ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" dist/* "${options[@]}"

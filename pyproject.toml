@@ -14,7 +14,7 @@ griffe = ["griffe[pypi]>=2"]
 pidiff = ["pidiff>=1.7", "virtualenv>=20"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.11"]
+dev = ["lapsed>=3.4.0", "mypy>=2.5.0", "privata>=0.11.1", "pytest>=8", "ruff>=0.11"]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
@@ -27,3 +27,11 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 external = ["DC"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.11"
+strict = true
+disallow_any_explicit = true
+disallow_any_unimported = true
+disallow_any_expr = true
