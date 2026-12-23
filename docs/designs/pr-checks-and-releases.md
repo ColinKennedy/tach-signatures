@@ -12,6 +12,12 @@ as they would land. Run publishing only after a PR actually merges into
 `master`. Keep the project's own Tach interface empty because it exposes a
 CLI. A Git fixture with a declared interface exercises the version gate.
 
+PR #1 initially ran the four linters and the API SemVer check. A dedicated
+pytest job runs the offline suite on Python 3.11 and the latest stable Python
+3 release for every PR targeting `master`. The stable job uses the
+`actions/setup-python` range `3.x` with `check-latest` enabled. Both jobs
+install the Griffe and pidiff extras so the backend tests run.
+
 ## Release setup
 
 Configure a [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/)
