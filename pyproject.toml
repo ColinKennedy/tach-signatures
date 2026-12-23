@@ -1,0 +1,29 @@
+[project]
+name = "tach-signatures"
+version = "0.1.0"
+description = "Check Python API signatures declared in tach.toml across Git revisions"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["packaging>=24", "regexrs-py>=0.2,<0.3"]
+
+[project.scripts]
+tach-signatures = "tach_signatures.cli:main"
+
+[project.optional-dependencies]
+griffe = ["griffe[pypi]>=2"]
+pidiff = ["pidiff>=1.7", "virtualenv>=20"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+external = ["DC"]

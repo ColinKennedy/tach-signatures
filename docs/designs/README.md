@@ -1,0 +1,5 @@
+# Designs and ideas
+
+Write each feature design or idea in its own Markdown file in this directory.
+
+- [Tach-selected signature checks](tach-signature-checks.md)

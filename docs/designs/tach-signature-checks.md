@@ -1,0 +1,65 @@
+# Tach-selected API checks
+
+See the [implementation plan](../plans/initial-linter.md).
+
+Changing `def _send(self, item)` to `def _send(self, *, item)` breaks a
+downstream positional call when an interface exposes `Client._send`. The
+starting workflow runs privata and deadcode on one revision at a time. Those
+checks do not compare the Python call contract or require a release bump.
+A useful check finds the same declared callables across Git snapshots, reports
+what changed, and can verify or recommend a release bump for each affected
+package without assuming how that package gets its version.
+
+## Interface selection
+
+Inspected privata at `16cc3f8` and lapsed at `0836db6`. Privata uses literal
+module/name pairs and falls back to `src` when source roots are omitted.
+Lapsed uses dotted module patterns, anchored Rust regex for bare names,
+class/member globs, domain-relative selectors and the longest source root.
+The check will cover both selection rules, including their different default
+roots. Class exposure alone does not imply member exposure.
+
+## Existing options
+
+Griffe statically checks packages for API breakage. pidiff compares installable
+packages and checks SemVer. Neither tool's documented workflow selects API
+through Tach or provides this project's release hook. Keep those workflows
+available as optional CLI backends and keep their dependencies out of the
+default install.
+
+## Implementation
+
+Read Git blobs and working-tree files without checking out revisions. Match
+exposure independently in both snapshots so removing a public symbol from
+its interface is visible. Repository fixtures exercise one config, separate
+package configs, and a shared config with independently versioned packages.
+
+The default policy uses the nearest package manifest on each side. A hook
+can replace that policy and use external versions or release decisions.
+Advisory, signal and enforcement modes use the same findings.
+
+The first 33 offline tests passed, including command dispatch to both optional
+backends. Review of the first implementation found two potential false
+positives. Moving a unique import path between source roots looked like a
+removal, and renaming a positional-only parameter while allowing a keyword
+looked like incompatible rebinding. The updated comparison covers both
+cases with regression tests.
+
+The Rust regex binding `regex-rs` failed to build locally because its source
+distribution was missing project version metadata. The working implementation
+uses `regexrs-py` for the same underlying Rust regex syntax lapsed uses.
+
+## Verified behavior
+
+The 37 final tests passed on Python 3.11 and 3.14. Ruff, privata,
+`deadcode src --tach-config tach.toml`, and `uv build` passed. A default
+install contained neither optional backend. See the
+[implementation plan](../plans/initial-linter.md#acceptance-checks) for the
+verification commands.
+
+Griffe detected a positional-to-keyword-only change in a package with no
+Tach config. On Linux under WSL, pidiff detected a removed argument between
+local wheels versioned `1.0.0` and `1.0.1`, proposed `2.0.0`, and its exit
+status `99` was preserved. pidiff 1.x uses POSIX virtual environment paths
+and needs `pkg_resources` in the environments it creates. The optional
+backend seeds a compatible setuptools version for that workflow.
