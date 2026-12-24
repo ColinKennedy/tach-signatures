@@ -1,0 +1,30 @@
+name: API compatibility
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  semver:
+    name: API SemVer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+      - name: Require a major bump for breaking signatures
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_MERGE: ${{ github.sha }}
+        run: >-
+          uv run --locked --no-dev tach-signatures git
+          --base "$PR_BASE" --head "$PR_MERGE"
+          --mode enforce --bump major

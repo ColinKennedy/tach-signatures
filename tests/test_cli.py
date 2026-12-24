@@ -1,0 +1,371 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from tach_signatures.cli import main
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def write(root, name, text):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def commit(root):
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "test snapshot")
+    return git(root, "rev-parse", "HEAD")
+
+
+def project(root, prefix="", version="1.2.0"):
+    write(
+        root,
+        prefix + "tach.toml",
+        """
+source_roots = ["src"]
+[[interfaces]]
+from = ["api"]
+expose = ["send", "Client._send", "*Plugin.handle_*", "read_.*"]
+""",
+    )
+    if version:
+        manifest(root, prefix, version)
+    write(root, prefix + "src/api.py", "def send(value): pass\n")
+
+
+def manifest(root, prefix, version):
+    write(root, prefix + "pyproject.toml", f'[project]\nversion = "{version}"\n')
+
+
+@pytest.fixture
+def repo(tmp_path):
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "user.name", "Regression tests")
+    git(tmp_path, "config", "user.email", "tests@example.org")
+    return tmp_path
+
+
+def check(repo, capsys, *args, base="HEAD", status=0):
+    assert main(["git", "--repo", str(repo), "--base", base, "--format", "json", *args]) == status
+    return json.loads(capsys.readouterr().out)
+
+
+def test_signature_detection_and_modes(repo, capsys):
+    project(repo)
+    old = """
+def send(value): pass
+def read_text(path): pass
+def hidden(a): pass
+class Client:
+    @classmethod
+    def _send(cls, item): pass
+    def unrelated(self, item): pass
+class MyPlugin:
+    @staticmethod
+    def handle_file(path): pass
+"""
+    write(repo, "src/api.py", old)
+    commit(repo)
+    new = old.replace("send(value)", "send(value, /)", 1)
+    new = new.replace("read_text(path)", "read_text(path, encoding=None)")
+    new = new.replace("hidden(a)", "hidden(b)")
+    new = new.replace("_send(cls, item)", "_send(cls, *, item)")
+    new = new.replace("unrelated(self, item)", "unrelated(self)")
+    new = new.replace("handle_file(path)", "handle_file()")
+    write(repo, "src/api.py", new)
+    report = check(repo, capsys)
+    assert report["breaking"]
+    (group,) = report["release_units"]
+    assert {item["symbol"] for item in group["findings"]} == {
+        "api.send",
+        "api.Client._send",
+        "api.MyPlugin.handle_file",
+    }
+    assert group["decision"]["status"] == "insufficient"
+    check(repo, capsys, "--mode", "enforce", status=1)
+    manifest(repo, "", "2.0.0")
+    assert check(repo, capsys, "--mode", "enforce")["breaking"]
+    check(repo, capsys, "--mode", "signal", status=1)
+
+
+def test_monorepo_packages_can_share_config_and_module_name(repo, capsys):
+    for prefix in ("packages/alpha/", "packages/beta/"):
+        project(repo, prefix)
+        (repo / prefix / "tach.toml").unlink()
+    write(
+        repo,
+        "tach.toml",
+        """
+source_roots = ["packages/alpha/src", "packages/beta/src"]
+[[interfaces]]
+from = ["api"]
+expose = ["send"]
+""",
+    )
+    base = commit(repo)
+    for prefix in ("packages/alpha/", "packages/beta/"):
+        write(repo, prefix + "src/api.py", "def send(): pass\n")
+    manifest(repo, "packages/alpha/", "1.3.0")
+    head = commit(repo)
+    # A dirty worktree must not affect commit-to-commit comparisons.
+    manifest(repo, "packages/beta/", "2.0.0")
+    report = check(
+        repo, capsys, "--head", head, "--mode", "enforce", "--bump", "minor", base=base, status=1
+    )
+    assert {
+        group["head_manifest"]: group["decision"]["status"] for group in report["release_units"]
+    } == {
+        "packages/alpha/pyproject.toml": "satisfied",
+        "packages/beta/pyproject.toml": "insufficient",
+    }
+    check(repo, capsys, "--mode", "enforce", "--bump", "minor", base=base)
+    check(repo, capsys, "--mode", "enforce", base=base, status=1)
+
+
+def test_discovery_and_explicit_project_selection(repo, capsys):
+    project(repo, "a/")
+    project(repo, "b/")
+    base = commit(repo)
+    (repo / "a" / "tach.toml").unlink()
+    write(repo, "b/src/api.py", "def send(value, priority): pass\n")
+    assert [unit["config"] for unit in check(repo, capsys, base=base)["release_units"]] == [
+        "a/tach.toml",
+        "b/tach.toml",
+    ]
+    (unit,) = check(repo, capsys, "--tach-config", "a/tach.toml", base=base)["release_units"]
+    (item,) = unit["findings"]
+    assert item["code"] == "removed"
+    assert item["new_line"] is None
+
+
+def test_moving_the_source_root_preserves_an_unambiguous_import_path(repo, capsys):
+    project(repo)
+    commit(repo)
+    (repo / "src").rename(repo / "lib")
+    config = repo / "tach.toml"
+    config.write_text(config.read_text().replace('"src"', '"lib"'), encoding="utf-8")
+    assert not check(repo, capsys)["breaking"]
+    write(repo, "lib/api.py", "def send(): pass\n")
+    (unit,) = check(repo, capsys)["release_units"]
+    (item,) = unit["findings"]
+    assert item["old_file"] == "src/api.py"
+    assert item["new_file"] == "lib/api.py"
+
+
+def test_overload_removal_is_detected_even_when_implementation_still_accepts_calls(repo, capsys):
+    project(repo)
+    annotated = """from typing import overload as variant
+
+@variant
+def send(value: int) -> int: ...
+
+@variant
+def send(value: str) -> str: ...
+
+def send(value: int | str) -> int | str:
+    return value
+"""
+    write(repo, "src/api.py", annotated)
+    commit(repo)
+    write(repo, "src/api.py", annotated.replace("@variant\ndef send(value: str) -> str: ...", ""))
+    (unit,) = check(repo, capsys)["release_units"]
+    (finding,) = unit["findings"]
+    assert finding["old_signature"] == "send(value: str) -> str"
+
+
+def test_default_roots_regex_module_glob_and_domain_interfaces(repo, capsys):
+    write(
+        repo,
+        "tach.toml",
+        r"""
+[[interfaces]]
+from = ["api"]
+expose = ["from_privata"]
+[[interfaces]]
+from = ["pkg.**"]
+expose = ['_\p{Greek}+', "C[12]._?"]
+""",
+    )
+    write(repo, "src/api.py", "def from_privata(value): pass\n")
+    write(repo, "pkg/deep/module.py", "def _λ(x): pass\nclass C2:\n    def _m(self, x): pass\n")
+    write(
+        repo,
+        "pkg/tach.domain.toml",
+        """
+[[interfaces]]
+from = ["", "service", "//external"]
+expose = ["endpoint"]
+""",
+    )
+    for file in ("pkg/__init__.py", "pkg/service.py", "external.py", "pkg/deep/other.py"):
+        write(repo, file, "def endpoint(value): pass\n")
+    commit(repo)
+    for file in (
+        "src/api.py",
+        "pkg/deep/module.py",
+        "pkg/__init__.py",
+        "pkg/service.py",
+        "external.py",
+        "pkg/deep/other.py",
+    ):
+        write(repo, file, "")
+    (unit,) = check(repo, capsys)["release_units"]
+    assert {item["old_file"] for item in unit["findings"]} == {
+        "src/api.py",
+        "pkg/deep/module.py",
+        "pkg/__init__.py",
+        "pkg/service.py",
+        "external.py",
+    }
+    assert len(unit["findings"]) == 6
+
+
+def test_no_interfaces_and_no_package_imports(repo, capsys):
+    write(repo, "tach.toml", 'source_roots = ["src"]\n')
+    write(repo, "src/api.py", "raise AssertionError('never imported')\ndef send(x): pass\n")
+    commit(repo)
+    write(repo, "src/api.py", "def send(): pass\n")
+    assert not check(repo, capsys, "--mode", "enforce")["breaking"]
+
+
+def test_external_policy_can_approve_a_future_release(repo, capsys):
+    project(repo, version=None)
+    base = commit(repo)
+    write(repo, "src/api.py", "def send(): pass\n")
+    (unit,) = check(repo, capsys, "--mode", "enforce", status=1)["release_units"]
+    assert unit["decision"]["status"] == "unknown"
+    script = """
+import json
+import sys
+from pathlib import Path
+
+request = json.load(sys.stdin)
+assert request['schema_version'] == 1
+assert request['base']['version'] is None and request['head']['commit'] is None
+assert request['base_manifest'] is None
+assert request['findings'][0]['old_file'] == 'src/api.py'
+assert Path(request['repository']) == Path.cwd()
+assert request['base']['commit'] == sys.argv[1]
+print(json.dumps({'status': 'satisfied', 'message': 'Breaking release queued remotely',
+                  'base_version': 'external:current'}))
+"""
+    write(repo, "ci/policy.py", script)
+    report = check(
+        repo,
+        capsys,
+        "--mode",
+        "enforce",
+        "--version-hook",
+        sys.executable,
+        "--hook-arg",
+        "ci/policy.py",
+        "--hook-arg",
+        base,
+    )
+    assert report["release_units"][0]["decision"]["message"] == "Breaking release queued remotely"
+
+
+def test_hook_failure_is_distinct_from_findings(repo, capsys):
+    project(repo)
+    commit(repo)
+    write(repo, "src/api.py", "def send(): pass\n")
+    assert (
+        main(
+            [
+                "git",
+                "--repo",
+                str(repo),
+                "--base",
+                "HEAD",
+                "--version-hook",
+                sys.executable,
+                "--hook-arg=-c",
+                "--hook-arg=raise SystemExit(9)",
+            ]
+        )
+        == 2
+    )
+    assert "version hook exited 9" in capsys.readouterr().err
+
+
+def test_missing_config_and_invalid_git_ref_are_errors(repo, capsys):
+    write(repo, "readme", "hello\n")
+    commit(repo)
+    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 2
+    assert "no tach.toml" in capsys.readouterr().err
+    assert main(["git", "--repo", str(repo), "--base", "no-such-ref"]) == 2
+    assert "Needed a single revision" in capsys.readouterr().err
+
+
+def test_text_findings_go_to_stderr(repo, capsys):
+    project(repo)
+    commit(repo)
+    write(repo, "src/api.py", "def send(): pass\n")
+    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 0
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "warning [signature-changed] api.send" in output.err
+
+
+def test_git_options_belong_to_git_subcommand(capsys):
+    with pytest.raises(SystemExit) as top_help:
+        main(["--help"])
+    assert top_help.value.code == 0
+    top_output = capsys.readouterr().out
+    assert "{git,griffe,pidiff}" in top_output
+    assert "--base" not in top_output
+    with pytest.raises(SystemExit) as git_help:
+        main(["git", "--help"])
+    assert git_help.value.code == 0
+    assert "--base" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as missing_command:
+        main(["--base", "HEAD"])
+    assert missing_command.value.code == 2
+
+
+@pytest.mark.parametrize("name", ["griffe", "pidiff"])
+def test_optional_backend_cli(name):
+    pytest.importorskip("griffe" if name == "griffe" else "pidiff")
+    result = subprocess.run(
+        [sys.executable, "-m", "tach_signatures", name, "--help"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert name in result.stdout.lower()
+
+
+def test_griffe_checks_a_package_without_tach(repo):
+    pytest.importorskip("griffe")
+    write(repo, "src/api.py", "def send(value): pass\n")
+    base = commit(repo)
+    write(repo, "src/api.py", "def send(*, value): pass\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tach_signatures",
+            "griffe",
+            "check",
+            "api",
+            "--search",
+            "src",
+            "--against",
+            base,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "keyword-only" in result.stdout + result.stderr

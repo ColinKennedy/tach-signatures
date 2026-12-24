@@ -1,0 +1,63 @@
+import pytest
+
+from tach_signatures.signatures import differences, extract
+from tach_signatures.tach import Interface, Selection
+
+
+def body(text):
+    selection = Selection(".", "api", (Interface(None, (".*",)),), frozenset())
+    return [signature for _, signature in extract(text.encode(), "api.py", selection)]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("f(a)", "f(a, b=None)"),
+        ("f(a, /)", "f(renamed, /)"),
+        ("f(a, /)", "f(a)"),
+        ("f(a, /)", "f(renamed)"),
+        ("f(*, a)", "f(a)"),
+        ("f(*args, **kwargs)", "f(*rest, **options)"),
+        ("f(a, *, b=1, c=2)", "f(a, *, c=2, b=1)"),
+        ("f(a=1)", "f(a = (1))"),
+    ],
+)
+def test_compatible_signatures(old, new):
+    assert not differences(body(f"def {old}: pass")[0], body(f"def {new}: pass")[0])
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("f(a)", "f(a, /)"),
+        ("f(a)", "f(a, b)"),
+        ("f(a, /, b=0)", "f(a, b, /)"),
+        ("f(a, b, /)", "f(b, a, /)"),
+        ("f(a=1)", "f(a=2)"),
+        ("f(a: int)", "f(a: str)"),
+        ("f() -> int", "f() -> str"),
+        ("f(*args)", "f(a=0, *args)"),
+        ("f(**kwargs)", "f()"),
+        ("f(a, /, **kwargs)", "f(a, **kwargs)"),
+        ("f(a, **kwargs)", "f(renamed, **kwargs)"),
+        ("f(**kwargs)", "f(*, new=None, **kwargs)"),
+        ("f(*args, **kwargs)", "f(*, new, **kwargs)"),
+    ],
+)
+def test_breaking_signatures(old, new):
+    assert differences(body(f"def {old}: pass")[0], body(f"def {new}: pass")[0])
+
+
+def test_execution_and_binding_changes():
+    assert differences(body("async def f(): pass")[0], body("def f(): pass")[0])
+    assert differences(body("def f(): yield 1")[0], body("def f(): pass")[0])
+    old = body("class C:\n @staticmethod\n def f(x): pass")[0]
+    new = body("class C:\n @classmethod\n def f(cls, x): pass")[0]
+    assert differences(old, new)
+    renamed = body("class C:\n @classmethod\n def f(receiver, x): pass")[0]
+    assert not differences(new, renamed)
+
+
+def test_nested_function_is_not_public_even_if_a_bare_pattern_matches():
+    result = body("if True:\n def f():\n  def local(a): pass\n")
+    assert [signature.name for signature in result] == ["f"]

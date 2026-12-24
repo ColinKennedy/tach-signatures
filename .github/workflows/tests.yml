@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.11"
+            version: "3.11"
+          - python: stable
+            version: "3.x"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ matrix.version }}
+          check-latest: true
+      - uses: astral-sh/setup-uv@v10.4.2
+      - env:
+          PYTHON_BIN: ${{ steps.python.outputs.python-path }}
+        run: uv run --locked --all-extras --python "$PYTHON_BIN" pytest

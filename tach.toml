@@ -1,0 +1,3 @@
+# Only the command-line interface is supported for consumers.
+source_roots = ["src"]
+interfaces = []

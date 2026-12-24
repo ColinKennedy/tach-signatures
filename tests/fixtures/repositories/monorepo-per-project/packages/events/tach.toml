@@ -1,0 +1,5 @@
+source_roots = ["src"]
+
+[[interfaces]]
+from = ["relay_events.**"]
+expose = ["publish_event"]

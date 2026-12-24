@@ -1,0 +1,13 @@
+source_roots = ["packages/client/src", "packages/events/src", "packages/plugins/src"]
+
+[[interfaces]]
+from = ["relay_client.api"]
+expose = ["connect", "Client._send"]
+
+[[interfaces]]
+from = ["relay_events.**"]
+expose = ["publish_event"]
+
+[[interfaces]]
+from = ["relay_plugins.tools.registry"]
+expose = ["*Registry._register"]
