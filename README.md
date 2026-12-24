@@ -153,9 +153,9 @@ The API check compares the base with GitHub's proposed merge. A breaking
 change to an exposed callable requires a higher major version in
 `pyproject.toml`.
 
-When a PR merges into `master`, the release workflow builds the wheel and
-source distribution from the merged commit. For a new version, it tags that
-commit as `v<version>`, publishes the distributions to PyPI, then creates a
-GitHub release with the same files. If publishing fails after the tag is
+When a PR merges into `master`, the resulting push runs the release workflow,
+which builds the wheel and source distribution from that commit. For a new
+version, it tags that commit as `v<version>`, publishes the distributions to
+PyPI, then creates a GitHub release with the same files. If publishing fails after the tag is
 created, rerun the original release workflow to continue publishing that
 version. [PR checks and release setup](docs/designs/pr-checks-and-releases.md).

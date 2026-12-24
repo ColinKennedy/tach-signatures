@@ -8,9 +8,10 @@ to a new major release line. Ordinary PRs should still pass.
 
 Run validation on PRs targeting `master` before merge. Use the merge commit
 GitHub constructs for testing so both the API and the version are evaluated
-as they would land. Run publishing only after a PR actually merges into
-`master`. Keep the project's own Tach interface empty because it exposes a
-CLI. A Git fixture with a declared interface exercises the version gate.
+as they would land. Run publishing on pushes to `master`, which is how a
+merged PR arrives there. Keep the project's own Tach interface empty because
+it exposes a CLI. A Git fixture with a declared interface exercises the
+version gate.
 
 PR #1 initially ran the four linters and the API SemVer check. A dedicated
 pytest job runs the offline suite on Python 3.11 and the latest stable Python
@@ -22,10 +23,18 @@ install the Griffe and pidiff extras so the backend tests run.
 
 Configure a [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/)
 for the `tach-signatures` project. Use repository owner `ColinKennedy`,
-repository `tach-signatures`, workflow `release.yml`, and leave the
-environment field blank. Use a pending publisher for a first PyPI release.
+repository `tach-signatures`, workflow `release.yml`, and environment `pypi`.
+Use a pending publisher for a first PyPI release.
 
-The build checks out the recorded merge commit. The publishing job reserves
+The release runs on `push`, not `pull_request_target`, because
+[PyPI rejects `pull_request_target` tokens](https://docs.pypi.org/trusted-publishers/troubleshooting/).
+A direct push to `master` with a new version therefore also publishes.
+
+The first `0.1.0` attempt used `pull_request_target` and failed before
+uploading, after it had tagged `v0.1.0`. A version whose tag points at another
+commit is skipped, so `0.1.1` is the first version published to PyPI.
+
+The build checks out the pushed commit. The publishing job reserves
 the version tag before the PyPI upload so another merge with the same version
 cannot associate that release with a different commit. Rerunning the original
 job can finish after a partial upload or an interrupted GitHub draft.
@@ -47,5 +56,5 @@ A local Git fixture changed `send(item)` to `send(*, item)`. The PR check
 failed for `1.2.0` to `1.3.0` and passed for `1.2.0` to `2.0.0`. The release
 workflow's version and tag steps were exercised locally for a new version,
 a retry on the same tagged commit, an unchanged version on a later commit,
-and a GitHub draft retry. Actual publication requires a merged PR and the
-PyPI Trusted Publisher configuration.
+and a GitHub draft retry. Actual publication requires a push to `master` and
+the PyPI Trusted Publisher configuration.
