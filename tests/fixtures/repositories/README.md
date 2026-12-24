@@ -3,11 +3,15 @@
 `standalone` is a single Python package with a static version, a `src`
 layout, and explicit function and method selectors in `tach.toml`.
 
-`monorepo` has a shared Tach config covering independently versioned client
-and events packages. The plugins package has its own Tach config and a
-domain-relative interface. Its release system assigns the version outside
-the repository. The fixture's hook reads a local release-state file supplied
-by each test in place of that system.
+The monorepo fixtures use the same three packages to compare two layouts.
+
+- `monorepo-shared` has one root `tach.toml` covering every package.
+- `monorepo-per-project` has one `tach.toml` in each package and no root
+  Tach config. The plugins package uses a domain-relative interface.
+
+Client and events have their own static versions. A release system assigns
+the plugins version outside Git. In both layouts, the fixture hook reads a
+local release-state file supplied by the test in place of that system.
 
 The tests copy these baseline files into temporary Git repositories and
 commit the proposed changes. They run the CLI in a subprocess and check its

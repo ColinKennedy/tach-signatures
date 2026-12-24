@@ -3,8 +3,8 @@
 [Repository fixtures for the CLI](../designs/repository-fixtures.md) defines
 the layouts and coverage gaps.
 
-- Add checked-in fixtures for a standalone package and a monorepo with
-  shared and nested Tach configs.
+- Add checked-in fixtures for a standalone package and two monorepos. Give
+  one monorepo a single root Tach config and the other a config per package.
 - Cover advisory, signal, and enforcement decisions with actual Git refs.
 - Exercise independently versioned packages and releases that assign
   versions after merge.

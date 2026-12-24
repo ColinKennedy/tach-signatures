@@ -15,7 +15,6 @@ PLUGINS_API = "packages/plugins/src/relay_plugins/tools/registry.py"
 CLIENT_MANIFEST = "packages/client/pyproject.toml"
 EVENTS_MANIFEST = "packages/events/pyproject.toml"
 PLUGINS_MANIFEST = "packages/plugins/pyproject.toml"
-PLUGINS_CONFIG = "packages/plugins/tach.toml"
 
 
 @dataclass(frozen=True)
@@ -72,9 +71,15 @@ def standalone(tmp_path: Path) -> Checkout:
     return make_checkout(tmp_path, "standalone")
 
 
-@pytest.fixture
-def monorepo(tmp_path: Path) -> Checkout:
-    return make_checkout(tmp_path, "monorepo")
+@pytest.fixture(params=["monorepo-shared", "monorepo-per-project"])
+def monorepo(tmp_path: Path, request: pytest.FixtureRequest) -> Checkout:
+    return make_checkout(tmp_path, request.param)
+
+
+def package_config(monorepo: Checkout, package: str) -> str:
+    if monorepo.root.name == "monorepo-shared":
+        return "tach.toml"
+    return f"packages/{package}/tach.toml"
 
 
 @pytest.mark.parametrize(
@@ -185,7 +190,7 @@ def test_standalone_bad_source_is_a_check_error_even_in_warn_mode(standalone: Ch
     assert "invalid syntax" in result.stderr
 
 
-def test_monorepo_packages_with_shared_config_need_independent_bumps(monorepo: Checkout):
+def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
     monorepo.replace(CLIENT_API, "_send(self, message:", "_send(self, *, message:")
     monorepo.replace(EVENTS_API, "topic: str, payload:", "topic: str, *, payload:")
     monorepo.replace(CLIENT_MANIFEST, '"1.4.2"', '"2.0.0"')
@@ -199,7 +204,8 @@ def test_monorepo_packages_with_shared_config_need_independent_bumps(monorepo: C
     assert set(units) == {CLIENT_MANIFEST, EVENTS_MANIFEST}
     client = units[CLIENT_MANIFEST]
     events = units[EVENTS_MANIFEST]
-    assert client["config"] == events["config"] == "tach.toml"
+    assert client["config"] == package_config(monorepo, "client")
+    assert events["config"] == package_config(monorepo, "events")
     assert client["decision"]["status"] == "satisfied"
     assert events["decision"]["status"] == "insufficient"
     assert [item["symbol"] for item in client["findings"]] == ["relay_client.api.Client._send"]
@@ -221,14 +227,29 @@ def test_monorepo_packages_with_shared_config_need_independent_bumps(monorepo: C
     assert notified["release_units"] == approved["release_units"]
 
 
-def test_monorepo_explicit_config_and_nested_domain_exposure(monorepo: Checkout):
+def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
+    expected_configs = {
+        package_config(monorepo, package) for package in ("client", "events", "plugins")
+    }
+    assert {
+        config.relative_to(monorepo.root).as_posix() for config in monorepo.root.rglob("tach.toml")
+    } == expected_configs
+
     monorepo.replace(CLIENT_API, "_send(self, message:", "_send(self, *, message:")
     monorepo.replace(PLUGINS_API, "self, handle: Callable", "self, *, handle: Callable")
     monorepo.replace(PLUGINS_API, "None], *, topic", "None], topic")
     monorepo.commit("Require keywords in the client and plugin registry")
 
     report = monorepo.report("--base", "released", "--head", "HEAD", "--mode", "signal", status=1)
-    assert {unit["config"] for unit in report["release_units"]} == {"tach.toml", PLUGINS_CONFIG}
+    units = {unit["head_manifest"]: unit for unit in report["release_units"]}
+    assert set(units) == {CLIENT_MANIFEST, PLUGINS_MANIFEST}
+    assert units[CLIENT_MANIFEST]["config"] == package_config(monorepo, "client")
+    plugin = units[PLUGINS_MANIFEST]
+    assert plugin["config"] == package_config(monorepo, "plugins")
+    assert plugin["decision"]["status"] == "unknown"
+    (finding,) = plugin["findings"]
+    assert finding["symbol"] == "relay_plugins.tools.registry.PluginRegistry._register"
+    assert finding["new_file"] == PLUGINS_API
 
     scoped = monorepo.report(
         "--base",
@@ -236,15 +257,11 @@ def test_monorepo_explicit_config_and_nested_domain_exposure(monorepo: Checkout)
         "--head",
         "HEAD",
         "--tach-config",
-        PLUGINS_CONFIG,
+        plugin["config"],
         cwd="packages/client",
     )
-    (unit,) = scoped["release_units"]
-    assert unit["head_manifest"] == PLUGINS_MANIFEST
-    assert unit["decision"]["status"] == "unknown"
-    (finding,) = unit["findings"]
-    assert finding["symbol"] == "relay_plugins.tools.registry.PluginRegistry._register"
-    assert finding["new_file"] == PLUGINS_API
+    expected = report["release_units"] if monorepo.root.name == "monorepo-shared" else [plugin]
+    assert scoped["release_units"] == expected
 
 
 @pytest.mark.parametrize(
@@ -265,6 +282,7 @@ def test_monorepo_package_with_external_release_decision(
     assert unit["decision"]["head_version"] is None
     assert unit["decision"]["status"] == "unknown"
     assert unit["head_manifest"] == PLUGINS_MANIFEST
+    assert unit["config"] == package_config(monorepo, "plugins")
 
     state = tmp_path / "release-service.json"
     confirmed = (

@@ -1,9 +1,0 @@
-source_roots = ["packages/client/src", "packages/events/src"]
-
-[[interfaces]]
-from = ["relay_client.api"]
-expose = ["connect", "Client._send"]
-
-[[interfaces]]
-from = ["relay_events.**"]
-expose = ["publish_event"]
