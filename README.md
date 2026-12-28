@@ -54,19 +54,51 @@ and privata also looks for literal pairs under `src` when present.
   selectors are domain-relative. `""` selects the domain itself and
   `//module.path` selects an absolute module.
 - Any matched name is public, including underscore-prefixed functions and
-  methods. To expose methods, match the methods themselves, such as
-  `Client.*`. Listing a class alone leaves its methods outside the interface.
-  A module's `unchecked` flag does not override declared exposure.
+  methods. A module's `unchecked` flag does not override declared exposure.
+- Listing a class also covers its constructor, its public methods (instance,
+  class, static and property) and its public nested classes. `__init__`,
+  `__new__` and `__call__` count as public. Any other name starting with `_`
+  needs its own entry. For methods, `Client.*` and the bare regex `.*`
+  skip private names. Use `Client._send` for one private method or
+  `Client._*` for all underscore-prefixed methods, including `__init__`.
+  A bare exact name such as `_send` selects that method on any class.
 
-The linter reports removal, previously accepted calls that can fail or bind
-to a different argument, changed defaults, annotations or generic parameters,
-and changes to method binding or sync/async/generator kind. A new optional
-parameter is compatible when existing calls keep their bindings. Changed
-annotation expressions and defaults are treated conservatively. The check
-works on Python source definitions, including overloads and methods of nested
-classes. It does not resolve imported re-exports, inherited or generated
-methods, arbitrary decorator effects, type equivalence, or changes within the
-body. Use a package backend when its inspection model better fits your API.
+The check reads source only. It never imports or runs the modules it checks.
+
+### What is reported
+
+A **breaking** change can stop code that uses the API from working:
+
+- A public name is removed, or changes kind (such as sync to async, or a
+  method to a property), or a class loses a base class.
+- A call that used to work now fails or binds differently. This includes a new
+  required argument, a removed argument (optional ones too) and a new `/` or
+  `*` that limits how an argument can be passed.
+- An argument's type, a return type, a default value, a generic parameter, an
+  attribute's type, an enum member's value or a type alias changes.
+- A function now raises an exception that it did not raise before.
+
+A **compatible** change is printed as a `note` and never fails the check: a new
+optional argument, a removed `/` or `*`, a new public name or overload, or an
+exception that is no longer raised. In JSON these findings have
+`"breaking": false`. Existing calls must still bind the same way. For example,
+adding a keyword can capture a value previously passed through `**kwargs`.
+Removing `/` from `send(key, /, **kwargs)` breaks
+`send("route", key="payload")` because both values now target `key`.
+
+Exceptions come from the `raise` statements in the function's own body, not
+from nested functions or from anything it calls. An exception caught in the
+same function does not count. Exceptions are compared by class name, so raising
+a new subclass of an earlier one is also reported.
+For a helper, as in `raise _invalid(x)`, its return type names the exception.
+A lowercase helper with no return type in the same module is ignored.
+
+Names imported from another module under the source roots are checked where
+they are defined, as are inherited members and constructors. The constructors
+of dataclasses, `NamedTuple` and `TypedDict` classes are built from their
+fields. Anything defined outside the source roots cannot be read. Attributes
+assigned only inside methods (`self.x = ...`), other generated methods, the
+effects of most decorators and type equivalence are not checked.
 
 ## CI and version policy
 

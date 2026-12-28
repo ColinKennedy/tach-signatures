@@ -124,12 +124,18 @@ class Interface:
     sources: tuple[str, ...] | None
     expose: tuple[str, ...]
 
-    def matches(self, name: str, owner: str | None) -> bool:
+    def matches(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
         for pattern in self.expose:
-            bare = _regex(pattern)
-            if bare and bare.is_match(name):
-                return True
             left, dot, right = pattern.partition(".")
+            if private_method:
+                if pattern == name:
+                    return True
+                if not right.startswith("_"):
+                    continue
+            else:
+                bare = _regex(pattern)
+                if bare and bare.is_match(name):
+                    return True
             if owner and dot and left and right:
                 class_pattern, member_pattern = _member_glob(left), _member_glob(right)
                 if (
@@ -175,9 +181,10 @@ class Selection:
     interfaces: tuple[Interface, ...]
     literals: frozenset[str]
 
-    def exposes(self, name: str, owner: str | None) -> bool:
+    def exposes(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
         return (owner is None and name in self.literals) or any(
-            interface.matches(name, owner) for interface in self.interfaces
+            interface.matches(name, owner, private_method=private_method)
+            for interface in self.interfaces
         )
 
 

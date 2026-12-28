@@ -146,7 +146,9 @@ def test_standalone_private_and_compatible_edits_pass(standalone: Checkout):
 
     report = standalone.report("--base", "released", "--head", "HEAD", "--mode", "enforce")
     assert report["breaking"] is False
-    assert report["release_units"] == []
+    (unit,) = report["release_units"]
+    assert unit["decision"]["status"] == "satisfied"
+    assert not any(finding["breaking"] for finding in unit["findings"])
 
 
 def test_standalone_glob_exposure_in_worktree_only(standalone: Checkout):

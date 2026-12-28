@@ -1,21 +1,17 @@
-"""Compare static Python call contracts."""
+"""Describe static Python API contracts and compare them."""
 
 import ast
-from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum, auto
 
-from .git import CheckError
-from .tach import Selection
-
-_Node = ast.FunctionDef | ast.AsyncFunctionDef
+Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _expression(node: ast.AST | None) -> str | None:
+def expression(node: ast.AST | None) -> str | None:
     return ast.unparse(node) if node is not None else None
 
 
-class _ParameterKind(Enum):
+class ParameterKind(Enum):
     POSITIONAL_ONLY = auto()
     POSITIONAL_OR_KEYWORD = auto()
     VAR_POSITIONAL = auto()
@@ -26,21 +22,22 @@ class _ParameterKind(Enum):
 @dataclass(frozen=True)
 class Argument:
     name: str
-    kind: _ParameterKind
+    kind: ParameterKind
     default: str | None
     annotation: str | None
 
     @property
     def keyword(self) -> bool:
-        return self.kind in {_ParameterKind.POSITIONAL_OR_KEYWORD, _ParameterKind.KEYWORD_ONLY}
+        return self.kind in {ParameterKind.POSITIONAL_OR_KEYWORD, ParameterKind.KEYWORD_ONLY}
 
     @property
     def positional(self) -> bool:
-        return self.kind in {_ParameterKind.POSITIONAL_ONLY, _ParameterKind.POSITIONAL_OR_KEYWORD}
+        return self.kind in {ParameterKind.POSITIONAL_ONLY, ParameterKind.POSITIONAL_OR_KEYWORD}
 
 
-def _argument(node: ast.arg, kind: _ParameterKind, default: ast.expr | None = None) -> Argument:
-    return Argument(node.arg, kind, _expression(default), _expression(node.annotation))
+def _argument(node: ast.arg, kind: ParameterKind, default: ast.expr | None = None) -> Argument:
+    annotation = expression(node.annotation) or node.type_comment
+    return Argument(node.arg, kind, expression(default), annotation)
 
 
 def _arguments(args: ast.arguments) -> tuple[Argument, ...]:
@@ -49,25 +46,25 @@ def _arguments(args: ast.arguments) -> tuple[Argument, ...]:
     result = [
         _argument(
             arg,
-            _ParameterKind.POSITIONAL_ONLY
+            ParameterKind.POSITIONAL_ONLY
             if index < len(args.posonlyargs)
-            else _ParameterKind.POSITIONAL_OR_KEYWORD,
+            else ParameterKind.POSITIONAL_OR_KEYWORD,
             default,
         )
         for index, (arg, default) in enumerate(zip(positional, defaults, strict=True))
     ]
     if args.vararg:
-        result.append(_argument(args.vararg, _ParameterKind.VAR_POSITIONAL))
+        result.append(_argument(args.vararg, ParameterKind.VAR_POSITIONAL))
     result.extend(
-        _argument(arg, _ParameterKind.KEYWORD_ONLY, default)
+        _argument(arg, ParameterKind.KEYWORD_ONLY, default)
         for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
     )
     if args.kwarg:
-        result.append(_argument(args.kwarg, _ParameterKind.VAR_KEYWORD))
+        result.append(_argument(args.kwarg, ParameterKind.VAR_KEYWORD))
     return tuple(result)
 
 
-def _is_generator(function: _Node) -> bool:
+def _is_generator(function: Function) -> bool:
     pending: list[ast.AST] = list(function.body)
     while pending:
         node = pending.pop()
@@ -80,6 +77,8 @@ def _is_generator(function: _Node) -> bool:
 
 @dataclass(frozen=True)
 class Signature:
+    """One public name. Callables have arguments; other names only have a type or value."""
+
     file: str
     line: int
     name: str
@@ -88,10 +87,122 @@ class Signature:
     returns: str | None
     generics: tuple[str, ...]
     display: str
-    overload: bool
+    overload: bool = False
+    decorators: tuple[str, ...] = ()
+    bases: tuple[str, ...] = ()
+    raises: tuple[str, ...] = ()
+
+    def contract(self) -> tuple[object, ...]:
+        """Everything a caller can see, ignoring names that a caller cannot use."""
+        hidden = (ParameterKind.VAR_POSITIONAL, ParameterKind.VAR_KEYWORD)
+        ordered: list[tuple[object, ...]] = []
+        keywords: list[tuple[str, str, str]] = []
+        for arg in self.args:
+            if arg.kind == ParameterKind.KEYWORD_ONLY:
+                keywords.append((arg.name, str(arg.default), str(arg.annotation)))
+                continue
+            unnamed = arg.kind == ParameterKind.POSITIONAL_ONLY or arg.kind in hidden
+            name = "" if unnamed else arg.name
+            ordered.append((arg.kind, name, arg.default, arg.annotation))
+        return (
+            self.kind,
+            tuple(ordered),
+            tuple(sorted(keywords)),
+            self.returns,
+            self.generics,
+            self.decorators,
+            tuple(sorted(self.bases)),
+            self.raises,
+        )
 
 
-def _decorators(node: _Node, imports: dict[str, str]) -> set[str]:
+_CATCH_ALL = ("Exception", "BaseException")
+
+
+def _last_name(node: ast.expr, imports: dict[str, str]) -> str | None:
+    """Name an exception class so that the way it was imported does not matter."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return None
+    first, dot, rest = ast.unparse(node).partition(".")
+    return (imports.get(first, first) + dot + rest).rpartition(".")[2]
+
+
+def _handled_types(handler: ast.ExceptHandler, imports: dict[str, str]) -> set[str]:
+    if handler.type is None:
+        return {"BaseException"}
+    nodes = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return {name for node in nodes if (name := _last_name(node, imports))}
+
+
+class _Raises:
+    """Collect what leaves one function body, without entering nested definitions."""
+
+    def __init__(self, imports: dict[str, str]) -> None:
+        self.imports = imports
+        self.found: set[str] = set()
+        self.variables: dict[str, set[str]] = {}
+
+    def visit(self, node: ast.AST, caught: frozenset[str]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Assign):
+            self.remember(node)
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            names = None
+            if isinstance(node.exc, ast.Name):
+                names = self.variables.get(node.exc.id)
+            if names is None:
+                name = _last_name(node.exc, self.imports)
+                # A lowercase bare name is a variable whose type is not known.
+                unknown = isinstance(node.exc, ast.Name) and node.exc.id[:1].islower()
+                names = set() if name is None or unknown else {name}
+            if not caught.intersection(_CATCH_ALL):
+                self.found |= names - caught
+        if isinstance(node, (ast.Try, ast.TryStar)):
+            self.visit_try(node, caught)
+            return
+        for child in ast.iter_child_nodes(node):
+            self.visit(child, caught)
+
+    def remember(self, node: ast.Assign) -> None:
+        """Note which variables hold a newly made object, so raising one names its class."""
+        if not isinstance(node.value, ast.Call):
+            return
+        if name := _last_name(node.value, self.imports):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.variables[target.id] = {name}
+
+    def visit_try(self, node: ast.Try | ast.TryStar, caught: frozenset[str]) -> None:
+        here = set(caught)
+        for handler in node.handlers:
+            reraises = any(
+                isinstance(child, ast.Raise) and child.exc is None for child in handler.body
+            )
+            if not reraises:
+                here |= _handled_types(handler, self.imports)
+        for child in node.body:
+            self.visit(child, frozenset(here))
+        for handler in node.handlers:
+            if handler.name:
+                self.variables[handler.name] = _handled_types(handler, self.imports)
+            for child in handler.body:
+                self.visit(child, caught)
+        for child in node.orelse + node.finalbody:
+            self.visit(child, caught)
+
+
+def raised_by(node: Function, imports: dict[str, str]) -> tuple[str, ...]:
+    """List the exceptions a function itself raises and does not catch."""
+    collector = _Raises(imports)
+    for statement in node.body:
+        collector.visit(statement, frozenset())
+    return tuple(sorted(collector.found))
+
+
+def decorator_names(node: Function, imports: dict[str, str]) -> set[str]:
     names = set()
     for decorator in node.decorator_list:
         name = ast.unparse(decorator)
@@ -100,21 +211,38 @@ def _decorators(node: _Node, imports: dict[str, str]) -> set[str]:
     return names
 
 
-def _signature(node: _Node, file: str, names: set[str], in_class: bool) -> Signature:
+_BINDINGS = {
+    "staticmethod": "staticmethod",
+    "builtins.staticmethod": "staticmethod",
+    "classmethod": "classmethod",
+    "builtins.classmethod": "classmethod",
+    "property": "property",
+    "builtins.property": "property",
+    "functools.cached_property": "property",
+}
+# Decorators that change how callers use a function.
+_CALLING_DECORATORS = (
+    "abc.abstractmethod",
+    "contextlib.contextmanager",
+    "contextlib.asynccontextmanager",
+)
+
+
+def callable_signature(
+    node: Function, file: str, imports: dict[str, str], in_class: bool
+) -> Signature:
+    names = decorator_names(node, imports)
     binding = "function"
     if in_class:
         binding = "instance method"
-        for decorator in ("staticmethod", "classmethod", "property"):
-            if {decorator, f"builtins.{decorator}"} & names:
-                binding = decorator
-                break
+        binding = next((_BINDINGS[name] for name in sorted(names) if name in _BINDINGS), binding)
     execution = "async " if isinstance(node, ast.AsyncFunctionDef) else ""
     if _is_generator(node):
         execution += "generator "
     args = _arguments(node.args)
     if binding == "classmethod" and args and args[0].positional:
         args = args[1:]
-    returns = _expression(node.returns)
+    returns = expression(node.returns) or node.type_comment
     parameters: tuple[ast.AST, ...] | list[ast.AST] = getattr(node, "type_params", ())
     generics = tuple(ast.unparse(param) for param in parameters)
     generic_display = f"[{', '.join(generics)}]" if generics else ""
@@ -131,75 +259,9 @@ def _signature(node: _Node, file: str, names: set[str], in_class: bool) -> Signa
         generics,
         display,
         bool({"typing.overload", "typing_extensions.overload"} & names),
+        tuple(sorted(names - _BINDINGS.keys())),
+        raises=raised_by(node, imports),
     )
-
-
-def _direct_statements(node: ast.AST) -> Iterator[ast.stmt]:
-    """Flatten conditional blocks while preserving Python's definition scopes."""
-    for child in ast.iter_child_nodes(node):
-        if isinstance(
-            child,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom),
-        ):
-            yield child
-        elif isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
-            yield from _direct_statements(child)
-
-
-def _import_names(node: ast.Import | ast.ImportFrom) -> dict[str, str]:
-    if isinstance(node, ast.Import):
-        return {
-            alias.asname or alias.name.split(".")[0]: alias.name
-            if alias.asname
-            else alias.name.split(".")[0]
-            for alias in node.names
-        }
-    if node.level == 0 and node.module:
-        return {alias.asname or alias.name: f"{node.module}.{alias.name}" for alias in node.names}
-    return {}
-
-
-def _definitions(
-    scope: ast.Module | ast.ClassDef,
-    file: str,
-    selection: Selection,
-    path: tuple[str, ...],
-    inherited_imports: dict[str, str],
-) -> Iterator[tuple[str, Signature]]:
-    imports = inherited_imports.copy()
-    for node in _direct_statements(scope):
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            imports.update(_import_names(node))
-        elif isinstance(node, ast.ClassDef):
-            yield from _definitions(node, file, selection, (*path, node.name), imports)
-        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            owner = path[-1] if path else None
-            if selection.exposes(node.name, owner):
-                names = _decorators(node, imports)
-                accessor = next(
-                    (
-                        suffix
-                        for suffix in ("setter", "deleter")
-                        if f"{node.name}.{suffix}" in names
-                    ),
-                    "",
-                )
-                qualified = ".".join((*path, node.name))
-                if accessor:
-                    qualified += f"@{accessor}"
-                yield qualified, _signature(node, file, names, owner is not None)
-
-
-def extract(
-    source: bytes,
-    file: str,
-    selection: Selection,
-) -> Iterator[tuple[str, Signature]]:
-    try:
-        module = ast.parse(source, filename=file, type_comments=True)
-    except (SyntaxError, ValueError) as error:
-        raise CheckError(f"{file}: {error}") from error
-    yield from _definitions(module, file, selection, (), {})
 
 
 @dataclass(frozen=True)
@@ -213,18 +275,18 @@ class _CallShape:
 
 def _call_shape(args: tuple[Argument, ...], count: int) -> _CallShape | None:
     positional = tuple(arg for arg in args if arg.positional)
-    varargs = next((arg for arg in args if arg.kind == _ParameterKind.VAR_POSITIONAL), None)
+    varargs = next((arg for arg in args if arg.kind == ParameterKind.VAR_POSITIONAL), None)
     excess = count - len(positional)
     if excess > 0 and varargs is None:
         return None
     filled = positional[:count]
     remaining = [arg for arg in args if arg not in filled]
-    if any(arg.kind == _ParameterKind.POSITIONAL_ONLY and arg.default is None for arg in remaining):
+    if any(arg.kind == ParameterKind.POSITIONAL_ONLY and arg.default is None for arg in remaining):
         return None
     keywords = {arg.name: arg for arg in remaining if arg.keyword}
     required = frozenset(name for name, arg in keywords.items() if arg.default is None)
     blocked = frozenset(arg.name for arg in filled if arg.keyword)
-    star = any(arg.kind == _ParameterKind.VAR_KEYWORD for arg in args)
+    star = any(arg.kind == ParameterKind.VAR_KEYWORD for arg in args)
     if varargs is not None and excess > 0:
         filled += (varargs,) * excess
     return _CallShape(filled, keywords, required, blocked, star)
@@ -257,16 +319,16 @@ def _layout_change(old: Signature, new: Signature) -> str | None:
                     f"arguments previously passed through **kwargs can bind to {', '.join(rebound)}"
                 )
         for before, after in zip(previous.positional, current.positional, strict=True):
-            if before.kind == after.kind == _ParameterKind.VAR_POSITIONAL:
+            if before.kind == after.kind == ParameterKind.VAR_POSITIONAL:
                 continue
             if (
-                before.kind == _ParameterKind.POSITIONAL_ONLY
+                before.kind == ParameterKind.POSITIONAL_ONLY
                 and after.positional
                 and (before.name == after.name or before.name not in new_positions)
             ):
                 continue
             if before.name != after.name or (
-                _ParameterKind.VAR_POSITIONAL in (before.kind, after.kind)
+                ParameterKind.VAR_POSITIONAL in (before.kind, after.kind)
                 and before.kind != after.kind
             ):
                 return f"positional argument {before.name} now binds to {after.name}"
@@ -276,11 +338,19 @@ def _layout_change(old: Signature, new: Signature) -> str | None:
 def differences(old: Signature, new: Signature) -> list[str]:
     reasons = []
     if old.kind != new.kind:
-        reasons.append(f"callable kind changed from {old.kind} to {new.kind}")
+        reasons.append(f"kind changed from {old.kind} to {new.kind}")
+    if lost := sorted(set(old.bases) - set(new.bases)):
+        reasons.append(f"base class(es) removed: {', '.join(lost)}")
+    if added := sorted(set(new.raises) - set(old.raises)):
+        reasons.append(f"now raises {', '.join(added)}")
+    for name in _CALLING_DECORATORS:
+        if (name in old.decorators) != (name in new.decorators):
+            reasons.append(f"{name} added or removed")
     if layout := _layout_change(old, new):
         reasons.append(layout)
     if old.returns != new.returns:
-        reasons.append("return annotation changed")
+        label = {"attribute": "type or value", "type alias": "aliased type"}
+        reasons.append(f"{label.get(old.kind, 'return annotation')} changed")
     if old.generics != new.generics:
         reasons.append("type parameters changed")
     new_by_name = {arg.name: arg for arg in new.args}
@@ -288,13 +358,13 @@ def differences(old: Signature, new: Signature) -> list[str]:
     new_variadic = {
         arg.kind: arg
         for arg in new.args
-        if arg.kind in (_ParameterKind.VAR_POSITIONAL, _ParameterKind.VAR_KEYWORD)
+        if arg.kind in (ParameterKind.VAR_POSITIONAL, ParameterKind.VAR_KEYWORD)
     }
     for index, old_arg in enumerate(old.args):
         counterpart = new_by_name.get(old_arg.name)
-        if old_arg.kind == _ParameterKind.POSITIONAL_ONLY and index < len(new_positional):
+        if old_arg.kind == ParameterKind.POSITIONAL_ONLY and index < len(new_positional):
             counterpart = new_positional[index]
-        elif old_arg.kind in (_ParameterKind.VAR_POSITIONAL, _ParameterKind.VAR_KEYWORD):
+        elif old_arg.kind in (ParameterKind.VAR_POSITIONAL, ParameterKind.VAR_KEYWORD):
             counterpart = new_variadic.get(old_arg.kind)
         if counterpart is None:
             continue
