@@ -118,12 +118,14 @@ def _report_text(reports: list[ReleaseReport], mode: str) -> None:
         decision = group.decision
         level = "error" if mode == "enforce" and decision.status != "satisfied" else "warning"
         for item in group.findings:
+            severity = level if item.breaking else "note"
             file = item.new_file or item.old_file
             line = item.new_line or item.old_line
-            print(f"{file}:{line}: {level} [{item.code}] {item.symbol}", file=sys.stderr)
+            print(f"{file}:{line}: {severity} [{item.code}] {item.symbol}", file=sys.stderr)
             for reason in item.reasons:
                 print(f"  {reason}", file=sys.stderr)
-            print(f"  old: {item.old_signature}", file=sys.stderr)
+            if item.old_signature is not None:
+                print(f"  old: {item.old_signature}", file=sys.stderr)
             if item.new_signature is not None:
                 print(f"  new: {item.new_signature}", file=sys.stderr)
         manifest = group.head_manifest or group.config
@@ -141,6 +143,7 @@ def _run(args: _GitOptions) -> int:
     findings = compare(base, head, configs)
     hook = [args.version_hook, *args.hook_arg] if args.version_hook else []
     reports = release_reports(base, head, findings, args.bump, hook)
+    breaking = any(item.breaking for item in findings)
     if args.format == "json":
         base_ref: dict[str, str | None] = {"ref": base.ref, "commit": base.commit}
         head_ref: dict[str, str | None] = {"ref": head.ref, "commit": head.commit}
@@ -150,14 +153,14 @@ def _run(args: _GitOptions) -> int:
             "head": head_ref,
             "mode": args.mode,
             "suggested_bump": args.bump,
-            "breaking": bool(findings),
+            "breaking": breaking,
             "release_units": [report.as_json() for report in reports],
         }
         print(json.dumps(data, indent=2))
     else:
         _report_text(reports, args.mode)
     if args.mode == "signal":
-        return int(bool(findings))
+        return int(breaking)
     if args.mode == "enforce":
         return int(any(group.decision.status != "satisfied" for group in reports))
     return 0

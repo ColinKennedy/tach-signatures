@@ -126,7 +126,9 @@ def release_reports(
     reports = []
     for (config, old_manifest, new_manifest), changes in groups.items():
         old, new = _manifest_version(base, old_manifest), _manifest_version(head, new_manifest)
-        if hook:
+        if not any(change.breaking for change in changes):
+            decision = _Decision("satisfied", "Only compatible API changes.", old, new)
+        elif hook:
             group = _ReleaseUnit(config, old_manifest, new_manifest, changes)
             decision = _hook_policy(
                 hook,

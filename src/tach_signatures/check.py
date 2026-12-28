@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from .git import CheckError, Snapshot
-from .signatures import Signature, differences, extract
+from .signatures import Signature, differences
+from .surface import Lookup, extract
 from .tach import selections
 
 
@@ -17,10 +18,11 @@ class Finding:
     reasons: list[str]
     old_file: str
     old_line: int
-    old_signature: str
+    old_signature: str | None
     new_file: str | None = None
     new_line: int | None = None
     new_signature: str | None = None
+    breaking: bool = True
 
 
 def _config_files(base: Snapshot, head: Snapshot, specified: list[str]) -> list[str]:
@@ -35,12 +37,27 @@ def _config_files(base: Snapshot, head: Snapshot, specified: list[str]) -> list[
     return found
 
 
+def _lookup(tree: Snapshot, roots: list[str]) -> Lookup:
+    def find(module: str) -> tuple[str, bytes] | None:
+        path = module.replace(".", "/")
+        for root in roots:
+            prefix = "" if root == "." else f"{root}/"
+            for file in (f"{prefix}{path}.py", f"{prefix}{path}/__init__.py"):
+                if file in tree.files:
+                    tree.load([file])
+                    return file, tree.read(file)
+        return None
+
+    return find
+
+
 def _surface(tree: Snapshot, config: str) -> dict[tuple[str, str, str], list[Signature]]:
     selected = selections(tree, config)
     tree.load(list(selected))
     result = defaultdict(list)
+    lookup = _lookup(tree, sorted({selection.root for selection in selected.values()}))
     for file, selection in selected.items():
-        for qualified, signature in extract(tree.read(file), file, selection):
+        for qualified, signature in extract(tree.read(file), file, selection, lookup):
             result[selection.root, selection.module, qualified].append(signature)
     return result
 
@@ -94,6 +111,20 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
                     else:
                         after = candidates[0]
                         reasons = ["implementation signature removed"]
+                    breaking = bool(reasons)
+                    if not reasons and before.contract() not in {
+                        item.contract() for item in candidates
+                    }:
+                        dropped = set(before.raises) - {
+                            name for item in candidates for name in item.raises
+                        }
+                        reasons = (
+                            [f"no longer raises {', '.join(sorted(dropped))}"]
+                            if dropped
+                            else ["compatible change to the signature"]
+                        )
+                    elif not reasons and len(candidates) > len(previous):
+                        reasons = ["overload added"]
                     if reasons:
                         findings.append(
                             Finding(
@@ -107,6 +138,27 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
                                 after.file,
                                 after.line,
                                 after.display,
+                                breaking,
                             )
                         )
+        known = {(module, name) for _, module, name in old}
+        for (_, module, qualified), added in sorted(new.items()):
+            if (module, qualified) in known:
+                continue
+            after = added[0]
+            findings.append(
+                Finding(
+                    config,
+                    f"{module}.{qualified}" if module else qualified,
+                    "added",
+                    ["new public name"],
+                    after.file,
+                    after.line,
+                    None,
+                    after.file,
+                    after.line,
+                    after.display,
+                    False,
+                )
+            )
     return findings

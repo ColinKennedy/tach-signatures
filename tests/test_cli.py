@@ -58,6 +58,98 @@ def check(repo, capsys, *args, base="HEAD", status=0):
     return json.loads(capsys.readouterr().out)
 
 
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ("Foo", {"__init__", "send"}),
+        ("Foo.*", {"__init__", "send"}),
+        (".*", {"__init__", "send"}),
+        ("Foo.send", {"send"}),
+        ("Foo._send", {"_send"}),
+        ("_send", {"_send"}),
+        ("Foo._*", {"__init__", "_send", "_reset"}),
+        ("Foo._s*", {"_send"}),
+        ("Other._*", set()),
+    ],
+)
+def test_private_methods_require_an_explicit_selection(repo, capsys, entry, expected):
+    """Change every signature and check exactly which changes reach the CLI."""
+    project(repo)
+    write(
+        repo,
+        "tach.toml",
+        f"""source_roots = ["src"]
+[[interfaces]]
+from = ["api"]
+expose = ["{entry}"]
+""",
+    )
+    source = """
+class Foo:
+    def __init__(self, value): pass
+    def send(self, value): pass
+    def _send(self, value): pass
+    @staticmethod
+    def _reset(value): pass
+"""
+    write(repo, "src/api.py", source)
+    commit(repo)
+    write(repo, "src/api.py", source.replace("value", "value, required"))
+
+    report = check(repo, capsys)
+    findings = {item["symbol"] for unit in report["release_units"] for item in unit["findings"]}
+    assert findings == {f"api.Foo.{name}" for name in expected}
+    assert report["breaking"] == bool(expected)
+
+
+def test_class_call_compatibility_in_enforce_mode(repo, capsys):
+    """An existing caller may pass an optional argument or rely on how it binds."""
+    project(repo)
+    write(
+        repo,
+        "tach.toml",
+        'source_roots = ["src"]\n[[interfaces]]\nfrom = ["api"]\nexpose = ["Client"]\n',
+    )
+    write(
+        repo,
+        "src/api.py",
+        """
+class Client:
+    def __init__(self, host): pass
+    def send(self, message): pass
+    def read(self, size=1): pass
+    def connect(self, host, /): pass
+    def close(self, *, wait=True): pass
+    def ping(self): pass
+    def forward(self, key, /, **kwargs): pass
+""",
+    )
+    commit(repo)
+    write(
+        repo,
+        "src/api.py",
+        """
+class Client:
+    def __init__(self, host, /): pass
+    def send(self, *, message): pass
+    def read(self): pass
+    def connect(self, host): pass
+    def close(self, wait=True): pass
+    def ping(self, *, timeout=None): pass
+    def forward(self, key, **kwargs): pass
+""",
+    )
+
+    report = check(repo, capsys, "--mode", "enforce", status=1)
+    (unit,) = report["release_units"]
+    assert {item["symbol"] for item in unit["findings"] if item["breaking"]} == {
+        "api.Client.__init__",  # Client(host="example")
+        "api.Client.send",  # client.send("hello")
+        "api.Client.read",  # client.read(size=2)
+        "api.Client.forward",  # client.forward("route", key="payload")
+    }
+
+
 def test_signature_detection_and_modes(repo, capsys):
     project(repo)
     old = """
@@ -84,7 +176,7 @@ class MyPlugin:
     report = check(repo, capsys)
     assert report["breaking"]
     (group,) = report["release_units"]
-    assert {item["symbol"] for item in group["findings"]} == {
+    assert {item["symbol"] for item in group["findings"] if item["breaking"]} == {
         "api.send",
         "api.Client._send",
         "api.MyPlugin.handle_file",

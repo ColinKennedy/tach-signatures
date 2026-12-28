@@ -1,12 +1,14 @@
 import pytest
 
-from tach_signatures.signatures import differences, extract
+from tach_signatures.signatures import differences
+from tach_signatures.surface import extract
 from tach_signatures.tach import Interface, Selection
 
 
 def body(text):
     selection = Selection(".", "api", (Interface(None, (".*",)),), frozenset())
-    return [signature for _, signature in extract(text.encode(), "api.py", selection)]
+    found = [signature for _, signature in extract(text.encode(), "api.py", selection)]
+    return [item for item in found if item.kind != "class" and item.name != "__init__"]
 
 
 @pytest.mark.parametrize(

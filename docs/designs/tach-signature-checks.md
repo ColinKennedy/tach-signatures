@@ -17,7 +17,51 @@ module/name pairs and falls back to `src` when source roots are omitted.
 Lapsed uses dotted module patterns, anchored Rust regex for bare names,
 class/member globs, domain-relative selectors and the longest source root.
 The check will cover both selection rules, including their different default
-roots. Class exposure alone does not imply member exposure.
+roots. See [class members](#class-members) for what listing a class covers.
+
+## Argument compatibility
+
+Adding `/` or `*` breaks compatibility when it restricts an existing argument.
+Removing either marker is safe if previously valid calls keep their bindings.
+Adding an optional argument follows the same rule. Removing one breaks callers
+that supply it. For example, `read(size=2)` fails after `read(size=1)` becomes
+`read()`. The [CLI examples](../../tests/test_cli.py) exercise these cases on
+one exposed class, including a positional-only name also used in `**kwargs`.
+
+## Class members
+
+Version 0.1 checked a method only when an entry matched the method itself. A
+project that listed `Client` could add a required argument to
+`Client.__init__` or `Client.send` and pass. Listing the class now covers its
+constructor, public methods and public nested classes. Private members need an
+entry, so internal refactoring does not demand a release bump. A private
+method needs an exact name (`Client._send` or bare `_send`) or a member
+glob beginning with an underscore (`Client._*` or `Client._send_*`).
+Neither `Client.*` nor the bare regex `.*` opts into private methods.
+`__init__`, `__new__` and `__call__` remain public.
+
+Dataclass, `NamedTuple` and `TypedDict` constructors have no `def` in the
+source, so they are built from the annotated fields. A class with no
+`__init__` whose bases can all be read is treated as taking no arguments, which
+makes adding a required one visible. Where the source does not say what the
+constructor is (bases outside the source roots, protocols, unknown class
+decorators) nothing is guessed.
+
+## Changes beyond call shape
+
+The check stays static: it parses Git blobs and imports nothing. Re-exported
+names, base classes, class attributes, enum members and type aliases are part
+of what a caller depends on, so they are followed and compared too.
+
+Every difference is reported. Differences that cannot break a caller are notes
+and need no version bump.
+
+An exception a function raises is part of its API. Only the function's own
+`raise` statements count. Following calls would report changes in code the
+function merely uses. A newly raised class is breaking even when it subclasses
+one raised before; comparing hierarchies is left until that proves noisy.
+
+Projects that list classes get more findings than before, so this is 0.2.0.
 
 ## Existing options
 
