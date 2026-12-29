@@ -8,6 +8,14 @@ from tach_signatures.signatures import differences
 from tach_signatures.surface import extract
 from tach_signatures.tach import Interface, Selection
 
+FACTORY = """
+def _invalid(x){returns}:
+    return ValueError(x)
+
+def f(x):
+    raise {raised}(x)
+"""
+
 
 def surface(source, *expose, modules=None):
     """Extract the public signatures of a module."""
@@ -42,7 +50,7 @@ def function(body):
 )
 def test_a_new_exception_is_breaking(body):
     """Raising a new exception type breaks callers."""
-    assert differences(function("pass"), function(body)) == ["now raises ValueError"]
+    assert ["now raises ValueError"] == differences(function("pass"), function(body))
 
 
 @pytest.mark.parametrize(
@@ -92,7 +100,7 @@ def test_reexports_are_checked_at_their_definition():
         modules=modules,
     )
     assert {"Player", "Player.__init__", "Player.play", "begin"} == set(found)
-    assert found["Player.play"].file == "implementation.py"
+    assert "implementation.py" == found["Player.play"].file
 
 
 def test_inherited_members_and_constructor_from_another_module():
@@ -102,7 +110,7 @@ def test_inherited_members_and_constructor_from_another_module():
         "    def _private(self): pass\n"
     }
     found = surface("from base import Base\nclass C(Base): pass", "C", modules=modules)
-    assert set(found) == {"C", "C.__init__", "C.run"}
+    assert {"C", "C.__init__", "C.run"} == set(found)
 
 
 def _value_versions():
@@ -142,15 +150,6 @@ def test_typed_dict_keys_are_constructor_arguments():
     assert differences(surface(old)["C.__init__"], surface(new)["C.__init__"])
 
 
-FACTORY = """
-def _invalid(x){returns}:
-    return ValueError(x)
-
-def f(x):
-    raise {raised}(x)
-"""
-
-
 def test_an_exception_helper_is_named_by_what_it_returns():
     """A helper that builds an exception counts as its class."""
 
@@ -159,11 +158,11 @@ def test_an_exception_helper_is_named_by_what_it_returns():
 
     direct = f("ValueError", "")
     assert not differences(direct, f("_invalid", " -> ValueError"))
-    assert differences(direct, f("_invalid", " -> TypeError")) == ["now raises TypeError"]
+    assert ["now raises TypeError"] == differences(direct, f("_invalid", " -> TypeError"))
     # Without a return type the helper's exception is unknown, so it is not guessed.
     assert not differences(direct, f("_invalid", ""))
 
 
 def test_lowercase_standard_exceptions_still_count():
     """Standard exceptions with lowercase names are kept."""
-    assert differences(function("pass"), function("raise re.error('bad')")) == ["now raises error"]
+    assert ["now raises error"] == differences(function("pass"), function("raise re.error('bad')"))

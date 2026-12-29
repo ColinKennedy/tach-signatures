@@ -44,7 +44,7 @@ class Checkout:
         """Replace text in a file."""
         file = self.root / path
         text = file.read_text(encoding="utf-8")
-        assert text.count(old) == 1, (path, old)
+        assert 1 == text.count(old), (path, old)
         file.write_text(text.replace(old, new), encoding="utf-8")
 
     def run(self, *args: str, cwd: str = ".") -> subprocess.CompletedProcess[str]:
@@ -61,7 +61,7 @@ class Checkout:
         """Run the checker and parse its JSON report."""
         result = self.run("--format", "json", *args, cwd=cwd)
         assert result.returncode == status, result.stderr
-        assert result.stderr == ""
+        assert "" == result.stderr
 
         return json.loads(result.stdout)
 
@@ -92,9 +92,9 @@ def monorepo(tmp_path: Path, request: pytest.FixtureRequest) -> Checkout:
     return make_checkout(tmp_path, request.param)
 
 
-def package_config(monorepo: Checkout, package: str) -> str:
+def package_config(layout: str, package: str) -> str:
     """Name the Tach file that covers a package."""
-    if monorepo.root.name == "monorepo-shared":
+    if layout == "monorepo-shared":
         return "tach.toml"
 
     return f"packages/{package}/tach.toml"
@@ -108,7 +108,7 @@ def _assert_signatures_reported(result):
 
 def _assert_location_reported(result, exit_code, level):
     assert result.returncode == exit_code
-    assert result.stdout == ""
+    assert "" == result.stdout
     assert f"{STANDALONE_API}:8: {level} [signature-changed] relay_client.api.Client._send" in (
         result.stderr
     )
@@ -135,9 +135,9 @@ def test_standalone_pr_modes(standalone: Checkout, mode: str, exit_code: int, le
 
 
 def _assert_connect_in_manifest(unit, finding):
-    assert finding["symbol"] == "relay_client.api.connect"
+    assert "relay_client.api.connect" == finding["symbol"]
     assert unit["base_manifest"] == unit["head_manifest"] == "pyproject.toml"
-    assert unit["decision"]["base_version"] == "1.4.2"
+    assert "1.4.2" == unit["decision"]["base_version"]
 
 
 def _assert_compared_commits(standalone, report, head):
@@ -192,7 +192,7 @@ def test_standalone_private_and_compatible_edits_pass(standalone: Checkout):
     report = standalone.report("--base", "released", "--head", "HEAD", "--mode", "enforce")
     assert report["breaking"] is False
     (unit,) = report["release_units"]
-    assert unit["decision"]["status"] == "satisfied"
+    assert "satisfied" == unit["decision"]["status"]
     assert not any(finding["breaking"] for finding in unit["findings"])
 
 
@@ -203,16 +203,16 @@ def test_standalone_glob_exposure_in_worktree_only(standalone: Checkout):
     committed = standalone.report("--base", "released", "--head", "HEAD", "--mode", "signal")
     assert committed["breaking"] is False
     working = standalone.report("--base", "released", "--mode", "signal", status=1)
-    assert working["head"] == {"ref": "WORKTREE", "commit": None}
+    assert {"ref": "WORKTREE", "commit": None} == working["head"]
     (unit,) = working["release_units"]
     (finding,) = unit["findings"]
-    assert finding["symbol"] == "relay_client.api.Client.stream_messages"
+    assert "relay_client.api.Client.stream_messages" == finding["symbol"]
     assert finding["new_file"] == STANDALONE_API
 
 
 def _assert_old_definition(finding):
-    assert finding["code"] == "removed"
-    assert finding["symbol"] == "relay_client.api.connect"
+    assert "removed" == finding["code"]
+    assert "relay_client.api.connect" == finding["symbol"]
     assert finding["old_file"] == STANDALONE_API
 
 
@@ -235,8 +235,8 @@ def test_standalone_removing_a_tach_export_is_a_break(standalone: Checkout):
 
 
 def _assert_parse_message(result):
-    assert result.returncode == 2
-    assert result.stdout == ""
+    assert 2 == result.returncode
+    assert "" == result.stdout
     assert STANDALONE_API in result.stderr
 
 
@@ -271,20 +271,20 @@ def _report_split_bumps(monorepo):
 def _split_release_units(monorepo):
     report = _report_split_bumps(monorepo)
     units = {unit["head_manifest"]: unit for unit in report["release_units"]}
-    assert set(units) == {CLIENT_MANIFEST, EVENTS_MANIFEST}
+    assert {CLIENT_MANIFEST, EVENTS_MANIFEST} == set(units)
 
     return units[CLIENT_MANIFEST], units[EVENTS_MANIFEST]
 
 
 def _assert_client_passes_alone(client, events):
-    assert client["decision"]["status"] == "satisfied"
-    assert events["decision"]["status"] == "insufficient"
-    assert [item["symbol"] for item in client["findings"]] == ["relay_client.api.Client._send"]
+    assert "satisfied" == client["decision"]["status"]
+    assert "insufficient" == events["decision"]["status"]
+    assert ["relay_client.api.Client._send"] == [item["symbol"] for item in client["findings"]]
 
 
 def _assert_independent_decisions(monorepo, client, events):
-    assert client["config"] == package_config(monorepo, "client")
-    assert events["config"] == package_config(monorepo, "events")
+    assert client["config"] == package_config(monorepo.root.name, "client")
+    assert events["config"] == package_config(monorepo.root.name, "events")
     _assert_client_passes_alone(client, events)
 
 
@@ -292,9 +292,9 @@ def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
     """Each package needs its own version bump."""
     client, events = _split_release_units(monorepo)
     _assert_independent_decisions(monorepo, client, events)
-    assert [item["symbol"] for item in events["findings"]] == [
+    assert [
         "relay_events.publisher.publish_event",
-    ]
+    ] == [item["symbol"] for item in events["findings"]]
 
     minor_policy = monorepo.report(
         "--base", "released", "--head", "HEAD", "--mode", "enforce", "--bump", "minor"
@@ -313,7 +313,7 @@ def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
 def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
     """Every configuration is checked unless one is chosen."""
     expected_configs = {
-        package_config(monorepo, package) for package in ("client", "events", "plugins")
+        package_config(monorepo.root.name, package) for package in ("client", "events", "plugins")
     }
     assert {
         config.relative_to(monorepo.root).as_posix() for config in monorepo.root.rglob("tach.toml")
@@ -326,13 +326,13 @@ def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
 
     report = monorepo.report("--base", "released", "--head", "HEAD", "--mode", "signal", status=1)
     units = {unit["head_manifest"]: unit for unit in report["release_units"]}
-    assert set(units) == {CLIENT_MANIFEST, PLUGINS_MANIFEST}
-    assert units[CLIENT_MANIFEST]["config"] == package_config(monorepo, "client")
+    assert {CLIENT_MANIFEST, PLUGINS_MANIFEST} == set(units)
+    assert units[CLIENT_MANIFEST]["config"] == package_config(monorepo.root.name, "client")
     plugin = units[PLUGINS_MANIFEST]
-    assert plugin["config"] == package_config(monorepo, "plugins")
-    assert plugin["decision"]["status"] == "unknown"
+    assert plugin["config"] == package_config(monorepo.root.name, "plugins")
+    assert "unknown" == plugin["decision"]["status"]
     (finding,) = plugin["findings"]
-    assert finding["symbol"] == "relay_plugins.tools.registry.PluginRegistry._register"
+    assert "relay_plugins.tools.registry.PluginRegistry._register" == finding["symbol"]
     assert finding["new_file"] == PLUGINS_API
 
     scoped = monorepo.report(
@@ -350,13 +350,13 @@ def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
 
 def _assert_plugin_unit(monorepo, unit):
     assert unit["decision"]["head_version"] is None
-    assert unit["decision"]["status"] == "unknown"
+    assert "unknown" == unit["decision"]["status"]
     assert unit["head_manifest"] == PLUGINS_MANIFEST
 
 
 def _assert_awaiting_decision(monorepo, unit):
     _assert_plugin_unit(monorepo, unit)
-    assert unit["config"] == package_config(monorepo, "plugins")
+    assert unit["config"] == package_config(monorepo.root.name, "plugins")
 
 
 def _assert_hook_decision(unit, decision):
@@ -364,7 +364,7 @@ def _assert_hook_decision(unit, decision):
     assert unit["decision"]["head_version"] is None
 
     if decision == "satisfied":
-        assert unit["decision"]["base_version"] == "2026.12"
+        assert "2026.12" == unit["decision"]["base_version"]
 
 
 @pytest.mark.parametrize(

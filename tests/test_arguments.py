@@ -10,18 +10,6 @@ from tach_signatures.signatures import differences
 from tach_signatures.surface import extract
 from tach_signatures.tach import Interface, Selection
 
-
-def reasons(old, new):
-    """List why changing one signature to another breaks callers."""
-    selection = Selection(".", "api", (Interface(None, ("f",)),), frozenset())
-    before, after = (
-        dict(extract(f"def f({args}): pass".encode(), "api.py", selection))["f"]
-        for args in (old, new)
-    )
-
-    return differences(before, after)
-
-
 # Each pair is a signature and the same signature with one more optional argument.
 OPTIONAL = [
     ("", "a=1"),
@@ -35,6 +23,17 @@ OPTIONAL = [
     ("a", "a, *args"),
     ("a", "a, **kwargs"),
 ]
+
+
+def reasons(old, new):
+    """List why changing one signature to another breaks callers."""
+    selection = Selection(".", "api", (Interface(None, ("f",)),), frozenset())
+    before, after = (
+        dict(extract(f"def f({args}): pass".encode(), "api.py", selection))["f"]
+        for args in (old, new)
+    )
+
+    return differences(before, after)
 
 
 @pytest.mark.parametrize(("without", "with_optional"), OPTIONAL)

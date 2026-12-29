@@ -69,7 +69,7 @@ def _manifest_version(tree: Snapshot, manifest: str | None) -> str | None:
 
 
 def _default_policy(old: str | None, new: str | None, bump: str) -> _Decision:
-    if old is None or new is None:
+    if not old or not new:
         return _Decision(
             "unknown", "Version unavailable. Plan a breaking release or supply a hook.", old, new
         )

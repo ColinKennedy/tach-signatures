@@ -14,6 +14,7 @@ Run `uv run pytest` for the offline suite. Run `uv run --all-extras pytest`
 to exercise the optional package backends too.
 
 Run `uv run --locked ruff check .`, `uv run --locked mypy --strict`,
-`uv run --locked privata`, and
-`uv run --locked deadcode src --tach-config tach.toml` before opening a PR.
+`uv run --locked privata`,
+`uv run --locked deadcode src --tach-config tach.toml`, and
+`uv run --locked colint src tests/*.py` before opening a PR.
 The mypy configuration rejects `Any` in application code.

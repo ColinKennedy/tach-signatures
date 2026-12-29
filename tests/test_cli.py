@@ -65,7 +65,8 @@ def repo(tmp_path):
     return tmp_path
 
 
-def check(repo, capsys, *args, base="HEAD", status=0):
+# The output only exists after main() runs, so a caller cannot pass it in.
+def check(repo, capsys, *args, base="HEAD", status=0):  # colint: ignore[API-002]
     """Run the ``git`` command and parse its JSON report."""
     assert main(["git", "--repo", str(repo), "--base", base, "--format", "json", *args]) == status
 
@@ -156,12 +157,12 @@ class Client:
 
     report = check(repo, capsys, "--mode", "enforce", status=1)
     (unit,) = report["release_units"]
-    assert {item["symbol"] for item in unit["findings"] if item["breaking"]} == {
+    assert {
         "api.Client.__init__",  # Client(host="example")
         "api.Client.send",  # client.send("hello")
         "api.Client.read",  # client.read(size=2)
         "api.Client.forward",  # client.forward("route", key="payload")
-    }
+    } == {item["symbol"] for item in unit["findings"] if item["breaking"]}
 
 
 def test_signature_detection_and_modes(repo, capsys):
@@ -191,12 +192,12 @@ class MyPlugin:
     report = check(repo, capsys)
     assert report["breaking"]
     (group,) = report["release_units"]
-    assert {item["symbol"] for item in group["findings"] if item["breaking"]} == {
+    assert {
         "api.send",
         "api.Client._send",
         "api.MyPlugin.handle_file",
-    }
-    assert group["decision"]["status"] == "insufficient"
+    } == {item["symbol"] for item in group["findings"] if item["breaking"]}
+    assert "insufficient" == group["decision"]["status"]
     check(repo, capsys, "--mode", "enforce", status=1)
     manifest(repo, "", "2.0.0")
     assert check(repo, capsys, "--mode", "enforce")["breaking"]
@@ -232,11 +233,9 @@ expose = ["send"]
         repo, capsys, "--head", head, "--mode", "enforce", "--bump", "minor", base=base, status=1
     )
     assert {
-        group["head_manifest"]: group["decision"]["status"] for group in report["release_units"]
-    } == {
         "packages/alpha/pyproject.toml": "satisfied",
         "packages/beta/pyproject.toml": "insufficient",
-    }
+    } == {group["head_manifest"]: group["decision"]["status"] for group in report["release_units"]}
     check(repo, capsys, "--mode", "enforce", "--bump", "minor", base=base)
     check(repo, capsys, "--mode", "enforce", base=base, status=1)
 
@@ -248,13 +247,13 @@ def test_discovery_and_explicit_project_selection(repo, capsys):
     base = commit(repo)
     (repo / "a" / "tach.toml").unlink()
     write(repo, "b/src/api.py", "def send(value, priority): pass\n")
-    assert [unit["config"] for unit in check(repo, capsys, base=base)["release_units"]] == [
+    assert [
         "a/tach.toml",
         "b/tach.toml",
-    ]
+    ] == [unit["config"] for unit in check(repo, capsys, base=base)["release_units"]]
     (unit,) = check(repo, capsys, "--tach-config", "a/tach.toml", base=base)["release_units"]
     (item,) = unit["findings"]
-    assert item["code"] == "removed"
+    assert "removed" == item["code"]
     assert item["new_line"] is None
 
 
@@ -269,8 +268,8 @@ def test_moving_the_source_root_preserves_an_unambiguous_import_path(repo, capsy
     write(repo, "lib/api.py", "def send(): pass\n")
     (unit,) = check(repo, capsys)["release_units"]
     (item,) = unit["findings"]
-    assert item["old_file"] == "src/api.py"
-    assert item["new_file"] == "lib/api.py"
+    assert "src/api.py" == item["old_file"]
+    assert "lib/api.py" == item["new_file"]
 
 
 def test_overload_removal_is_detected_even_when_implementation_still_accepts_calls(repo, capsys):
@@ -292,7 +291,7 @@ def send(value: int | str) -> int | str:
     write(repo, "src/api.py", annotated.replace("@variant\ndef send(value: str) -> str: ...", ""))
     (unit,) = check(repo, capsys)["release_units"]
     (finding,) = unit["findings"]
-    assert finding["old_signature"] == "send(value: str) -> str"
+    assert "send(value: str) -> str" == finding["old_signature"]
 
 
 def test_default_roots_regex_module_glob_and_domain_interfaces(repo, capsys):
@@ -337,14 +336,14 @@ expose = ["endpoint"]
         write(repo, file, "")
 
     (unit,) = check(repo, capsys)["release_units"]
-    assert {item["old_file"] for item in unit["findings"]} == {
+    assert {
         "src/api.py",
         "pkg/deep/module.py",
         "pkg/__init__.py",
         "pkg/service.py",
         "external.py",
-    }
-    assert len(unit["findings"]) == 6
+    } == {item["old_file"] for item in unit["findings"]}
+    assert 6 == len(unit["findings"])
 
 
 def test_no_interfaces_and_no_package_imports(repo, capsys):
@@ -362,7 +361,7 @@ def test_external_policy_can_approve_a_future_release(repo, capsys):
     base = commit(repo)
     write(repo, "src/api.py", "def send(): pass\n")
     (unit,) = check(repo, capsys, "--mode", "enforce", status=1)["release_units"]
-    assert unit["decision"]["status"] == "unknown"
+    assert "unknown" == unit["decision"]["status"]
     script = """
 import json
 import sys
@@ -391,7 +390,7 @@ print(json.dumps({'status': 'satisfied', 'message': 'Breaking release queued rem
         "--hook-arg",
         base,
     )
-    assert report["release_units"][0]["decision"]["message"] == "Breaking release queued remotely"
+    assert "Breaking release queued remotely" == report["release_units"][0]["decision"]["message"]
 
 
 def test_hook_failure_is_distinct_from_findings(repo, capsys):
@@ -399,29 +398,26 @@ def test_hook_failure_is_distinct_from_findings(repo, capsys):
     project(repo)
     commit(repo)
     write(repo, "src/api.py", "def send(): pass\n")
-    assert (
-        main(
-            [
-                "git",
-                "--repo",
-                str(repo),
-                "--base",
-                "HEAD",
-                "--version-hook",
-                sys.executable,
-                "--hook-arg=-c",
-                "--hook-arg=raise SystemExit(9)",
-            ]
-        )
-        == 2
+    assert 2 == main(
+        [
+            "git",
+            "--repo",
+            str(repo),
+            "--base",
+            "HEAD",
+            "--version-hook",
+            sys.executable,
+            "--hook-arg=-c",
+            "--hook-arg=raise SystemExit(9)",
+        ]
     )
     assert "version hook exited 9" in capsys.readouterr().err
 
 
 def _assert_bad_ref(repo, capsys):
-    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 2
+    assert 2 == main(["git", "--repo", str(repo), "--base", "HEAD"])
     assert "no tach.toml" in capsys.readouterr().err
-    assert main(["git", "--repo", str(repo), "--base", "no-such-ref"]) == 2
+    assert 2 == main(["git", "--repo", str(repo), "--base", "no-such-ref"])
 
 
 def _assert_input_errors(repo, capsys):
@@ -441,9 +437,9 @@ def test_text_findings_go_to_stderr(repo, capsys):
     project(repo)
     commit(repo)
     write(repo, "src/api.py", "def send(): pass\n")
-    assert main(["git", "--repo", str(repo), "--base", "HEAD"]) == 0
+    assert 0 == main(["git", "--repo", str(repo), "--base", "HEAD"])
     output = capsys.readouterr()
-    assert output.out == ""
+    assert "" == output.out
     assert "warning [signature-changed] api.send" in output.err
 
 
@@ -452,7 +448,7 @@ def test_git_options_belong_to_git_subcommand(capsys):
     with pytest.raises(SystemExit) as top_help:
         main(["--help"])
 
-    assert top_help.value.code == 0
+    assert 0 == top_help.value.code
     top_output = capsys.readouterr().out
     assert "{git,griffe,pidiff}" in top_output
     assert "--base" not in top_output
@@ -460,13 +456,13 @@ def test_git_options_belong_to_git_subcommand(capsys):
     with pytest.raises(SystemExit) as git_help:
         main(["git", "--help"])
 
-    assert git_help.value.code == 0
+    assert 0 == git_help.value.code
     assert "--base" in capsys.readouterr().out
 
     with pytest.raises(SystemExit) as missing_command:
         main(["--base", "HEAD"])
 
-    assert missing_command.value.code == 2
+    assert 2 == missing_command.value.code
 
 
 @pytest.mark.parametrize("name", ["griffe", "pidiff"])
@@ -479,7 +475,7 @@ def test_optional_backend_cli(name):
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stderr
+    assert 0 == result.returncode, result.stderr
     assert name in result.stdout.lower()
 
 
@@ -507,5 +503,5 @@ def test_griffe_checks_a_package_without_tach(repo):
         text=True,
         check=False,
     )
-    assert result.returncode == 1, result.stderr
+    assert 1 == result.returncode, result.stderr
     assert "keyword-only" in result.stdout + result.stderr
