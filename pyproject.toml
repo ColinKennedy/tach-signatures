@@ -54,10 +54,5 @@ disallow_any_unimported = true
 disallow_any_expr = true
 
 [tool.colint]
-warnings-as-errors = true
-
-[tool.colint.lint]
-select = [
-    "API-002", "API-003", "API-004", "API-005", "API-006", "API-007", "API-008", "API-009",
-    "DOC-001", "DOC-002", "GUI-001", "GUI-002", "STY-001", "STY-002", "STY-003", "STY-004",
-]
+# Every rule is on, and warnings fail the run.
+strict = true
