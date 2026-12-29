@@ -62,6 +62,9 @@ and privata also looks for literal pairs under `src` when present.
   skip private names. Use `Client._send` for one private method or
   `Client._*` for all underscore-prefixed methods, including `__init__`.
   A bare exact name such as `_send` selects that method on any class.
+- Listing a method as `Client.send`, `Client._send` or `Client.*` replaces a
+  `Client` entry: only listed members are public, and a
+  [warning names the ignored entry](docs/designs/class-method-selection.md).
 
 The check reads source only. It never imports or runs the modules it checks.
 

@@ -8,6 +8,14 @@ import pytest
 
 from tach_signatures.cli import main
 
+FOO = """
+class Foo:
+    def __init__(self, value): pass
+    def bar(self, value): pass
+    def _bar(self, value): pass
+    def other(self, value): pass
+"""
+
 
 def git(root, *args):
     """Run Git in a test repository."""
@@ -163,6 +171,72 @@ class Client:
         "api.Client.read",  # client.read(size=2)
         "api.Client.forward",  # client.forward("route", key="payload")
     } == {item["symbol"] for item in unit["findings"] if item["breaking"]}
+
+
+def expose(repo, *entries):
+    """Write a config that exposes the entries from ``api``."""
+    listed = ", ".join(f'"{entry}"' for entry in entries)
+    write(
+        repo,
+        "tach.toml",
+        f'source_roots = ["src"]\n[[interfaces]]\nfrom = ["api"]\nexpose = [{listed}]\n',
+    )
+
+
+@pytest.mark.parametrize("definition", ["api.py", "impl.py"])
+@pytest.mark.parametrize(
+    ("entries", "expected", "warned"),
+    [
+        (("Foo",), {"__init__", "bar", "other"}, False),
+        (("Foo.bar",), {"bar"}, False),
+        (("Foo", "Foo.bar"), {"bar"}, True),
+        (("Foo", "Foo._bar"), {"_bar"}, True),
+        (("Foo", "Foo.*"), {"__init__", "bar", "other"}, True),
+    ],
+)
+def test_listed_methods_replace_the_class_and_warn(
+    repo, capsys, definition, entries, expected, warned
+):
+    """A class defined or re-exported in ``api`` is narrowed, with a warning."""
+    expose(repo, *entries)
+
+    if definition != "api.py":
+        write(repo, "src/api.py", "from impl import Foo\n")
+
+    write(repo, f"src/{definition}", FOO)
+    commit(repo)
+    write(repo, f"src/{definition}", FOO.replace("value", "value, required"))
+
+    assert 0 == main(["git", "--repo", str(repo), "--base", "HEAD", "--format", "json"])
+    output = capsys.readouterr()
+    units = json.loads(output.out)["release_units"]
+    found = {item["symbol"] for unit in units for item in unit["findings"]}
+    assert {f"api.Foo.{name}" for name in expected} == found
+    assert warned == ('"Foo" is ignored' in output.err)
+
+
+def test_ignored_class_warning_names_the_entries(repo, capsys):
+    """The warning says which entries replaced the class, without failing."""
+    expose(repo, "Foo", "Foo.bar", "Foo._bar")
+    write(repo, "src/api.py", FOO)
+    commit(repo)
+
+    assert 0 == main(["git", "--repo", str(repo), "--base", "HEAD", "--mode", "enforce"])
+    error = capsys.readouterr().err
+    assert "src/api.py:2: warning [ignored-class] api.Foo" in error
+    assert 'tach.toml: "Foo" is ignored because "Foo._bar", "Foo.bar"' in error
+
+
+def test_narrowing_a_class_reports_the_dropped_methods(repo, capsys):
+    """Methods that stop being public count as removed."""
+    expose(repo, "Foo")
+    write(repo, "src/api.py", FOO)
+    commit(repo)
+    expose(repo, "Foo", "Foo.bar")
+
+    (unit,) = check(repo, capsys)["release_units"]
+    removed = {item["symbol"] for item in unit["findings"] if item["code"] == "removed"}
+    assert {"api.Foo", "api.Foo.__init__", "api.Foo.other"} == removed
 
 
 def test_signature_detection_and_modes(repo, capsys):

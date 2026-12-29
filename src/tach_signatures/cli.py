@@ -8,7 +8,7 @@ import sys
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
-from .check import Finding, compare
+from .check import Finding, IgnoredEntry, compare
 from .git import CheckError, repository, snapshot
 from .policy import ReleaseReport, release_reports
 from .tach import config_path
@@ -143,6 +143,19 @@ def _report_findings(findings: list[Finding], level: str) -> None:
             print(f"  new: {item.new_signature}", file=sys.stderr)
 
 
+def _report_ignored(entries: tuple[IgnoredEntry, ...]) -> None:
+    for entry in entries:
+        item = entry.ignored
+        name = item.name.rpartition(".")[2]
+        listed = ", ".join(f'"{value}"' for value in item.entries)
+        print(
+            f"{item.file}:{item.line}: warning [ignored-class] {item.name}\n"
+            f'  {entry.config}: "{name}" is ignored because {listed} '
+            "listed methods of it; only listed members are public",
+            file=sys.stderr,
+        )
+
+
 def _report_text(reports: list[ReleaseReport], mode: str) -> None:
     for group in reports:
         decision = group.decision
@@ -164,7 +177,9 @@ def _run(args: _GitOptions) -> int:
     root = repository(args.repo)
     base, head = snapshot(root, args.base), snapshot(root, args.head)
     configs = [config_path(".", config) for config in args.tach_config]
-    findings = compare(base, head, configs)
+    comparison = compare(base, head, configs)
+    findings = comparison.findings
+    _report_ignored(comparison.ignored)
     hook = [args.version_hook, *args.hook_arg] if args.version_hook else []
     reports = release_reports(base, head, findings, args.bump, hook)
     breaking = any(item.breaking for item in findings)
