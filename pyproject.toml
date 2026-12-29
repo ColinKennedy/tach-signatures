@@ -14,7 +14,15 @@ griffe = ["griffe[pypi]>=2"]
 pidiff = ["pidiff>=1.7", "virtualenv>=20"]
 
 [dependency-groups]
-dev = ["lapsed>=3.4.0", "mypy>=2.5.0", "privata>=0.11.1", "pytest>=8", "ruff>=0.11"]
+dev = [
+    "lapsed>=3.4.0",
+    "make-space>=0.1.0",
+    "mypy>=2.5.0",
+    "privata>=0.11.1",
+    "pytest>=8",
+    "ruff>=0.11",
+    "wanna-split~=0.1.2",
+]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
@@ -23,10 +31,16 @@ build-backend = "uv_build"
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Sample projects that the tests copy and check. They are test input, not this project's code.
+extend-exclude = ["tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 external = ["DC"]
+extend-select = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.mypy]
 files = ["src"]

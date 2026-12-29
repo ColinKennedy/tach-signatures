@@ -12,11 +12,13 @@ from tach_signatures.tach import Interface, Selection
 
 
 def reasons(old, new):
+    """List why changing one signature to another breaks callers."""
     selection = Selection(".", "api", (Interface(None, ("f",)),), frozenset())
     before, after = (
         dict(extract(f"def f({args}): pass".encode(), "api.py", selection))["f"]
         for args in (old, new)
     )
+
     return differences(before, after)
 
 
@@ -37,11 +39,13 @@ OPTIONAL = [
 
 @pytest.mark.parametrize(("without", "with_optional"), OPTIONAL)
 def test_adding_an_optional_argument_passes(without, with_optional):
+    """A new argument with a default is compatible."""
     assert not reasons(without, with_optional)
 
 
 @pytest.mark.parametrize(("without", "with_optional"), OPTIONAL)
 def test_removing_an_optional_argument_fails(without, with_optional):
+    """Removing an argument breaks callers that pass it."""
     assert reasons(with_optional, without)
 
 
@@ -58,6 +62,7 @@ def test_removing_an_optional_argument_fails(without, with_optional):
     ],
 )
 def test_adding_a_slash_or_star_fails(old, new):
+    """Restricting how an argument is passed is breaking."""
     assert reasons(old, new)
 
 
@@ -66,7 +71,15 @@ def test_adding_a_slash_or_star_fails(old, new):
     [("a, /", "a"), ("*, a", "a"), ("a, /, b", "a, b"), ("a, *, b=1", "a, b=1")],
 )
 def test_removing_a_slash_or_star_passes(old, new):
+    """Allowing more ways to pass an argument is compatible."""
     assert not reasons(old, new)
+
+
+def _versions(template, adding):
+    optional = "    b: int = 1\n" if "dataclass" in template else ", b=1"
+    versions = [template.format(""), template.format(optional)]
+
+    return versions if adding else versions[::-1]
 
 
 @pytest.mark.parametrize(("adding", "status"), [(True, 0), (False, 1)])
@@ -84,9 +97,8 @@ def test_removing_a_slash_or_star_passes(old, new):
     ],
 )
 def test_enforce_mode(tmp_path, capsys, symbol, template, adding, status):
-    optional = "    b: int = 1\n" if "dataclass" in template else ", b=1"
-    versions = [template.format(""), template.format(optional)]
-    old, new = versions if adding else versions[::-1]
+    """Enforce mode exits according to the kind of change."""
+    old, new = _versions(template, adding)
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "user.name", "Regression tests")
     git(tmp_path, "config", "user.email", "tests@example.org")
@@ -111,7 +123,9 @@ def test_enforce_mode(tmp_path, capsys, symbol, template, adding, status):
         if finding["breaking"]
     }
     expected = {symbol}
+
     if "dataclass" in template:
         # A dataclass field is an attribute as well as a constructor argument.
         expected.add("api.Client.b")
+
     assert broken == (set() if adding else expected)

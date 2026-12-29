@@ -1,3 +1,5 @@
+"""Test whole workflows on copies of the fixture repositories."""
+
 import json
 import shutil
 import subprocess
@@ -19,26 +21,34 @@ PLUGINS_MANIFEST = "packages/plugins/pyproject.toml"
 
 @dataclass(frozen=True)
 class Checkout:
+    """A temporary Git copy of one fixture repository."""
+
     root: Path
 
     def git(self, *args: str) -> str:
+        """Run Git in the checkout."""
         result = subprocess.run(
             ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
         )
+
         return result.stdout.strip()
 
     def commit(self, message: str) -> str:
+        """Commit everything and return the commit id."""
         self.git("add", "--all")
         self.git("commit", "-qm", message)
+
         return self.git("rev-parse", "HEAD")
 
     def replace(self, path: str, old: str, new: str) -> None:
+        """Replace text in a file."""
         file = self.root / path
         text = file.read_text(encoding="utf-8")
         assert text.count(old) == 1, (path, old)
         file.write_text(text.replace(old, new), encoding="utf-8")
 
     def run(self, *args: str, cwd: str = ".") -> subprocess.CompletedProcess[str]:
+        """Run the checker on the checkout."""
         return subprocess.run(
             [sys.executable, "-m", "tach_signatures", "git", *args],
             cwd=self.root / cwd,
@@ -48,13 +58,16 @@ class Checkout:
         )
 
     def report(self, *args: str, status: int = 0, cwd: str = ".") -> dict:
+        """Run the checker and parse its JSON report."""
         result = self.run("--format", "json", *args, cwd=cwd)
         assert result.returncode == status, result.stderr
         assert result.stderr == ""
+
         return json.loads(result.stdout)
 
 
 def make_checkout(tmp_path: Path, layout: str) -> Checkout:
+    """Provide a factory that copies a fixture repository."""
     root = tmp_path / layout
     shutil.copytree(FIXTURES / layout, root, ignore=shutil.ignore_patterns("__pycache__"))
     checkout = Checkout(root)
@@ -63,23 +76,47 @@ def make_checkout(tmp_path: Path, layout: str) -> Checkout:
     checkout.git("config", "user.email", "test@example.org")
     checkout.commit("Add the released API")
     checkout.git("tag", "released")
+
     return checkout
 
 
 @pytest.fixture
 def standalone(tmp_path: Path) -> Checkout:
+    """Provide the single-package repository."""
     return make_checkout(tmp_path, "standalone")
 
 
 @pytest.fixture(params=["monorepo-shared", "monorepo-per-project"])
 def monorepo(tmp_path: Path, request: pytest.FixtureRequest) -> Checkout:
+    """Provide each kind of multi-package repository."""
     return make_checkout(tmp_path, request.param)
 
 
 def package_config(monorepo: Checkout, package: str) -> str:
+    """Name the Tach file that covers a package."""
     if monorepo.root.name == "monorepo-shared":
         return "tach.toml"
+
     return f"packages/{package}/tach.toml"
+
+
+def _assert_signatures_reported(result):
+    assert "old: _send(self, message:" in result.stderr
+    assert "new: _send(self, *, message:" in result.stderr
+    assert "pyproject.toml: Increase the major release line." in result.stderr
+
+
+def _assert_location_reported(result, exit_code, level):
+    assert result.returncode == exit_code
+    assert result.stdout == ""
+    assert f"{STANDALONE_API}:8: {level} [signature-changed] relay_client.api.Client._send" in (
+        result.stderr
+    )
+
+
+def _assert_break_reported(result, exit_code, level):
+    _assert_location_reported(result, exit_code, level)
+    _assert_signatures_reported(result)
 
 
 @pytest.mark.parametrize(
@@ -88,19 +125,34 @@ def package_config(monorepo: Checkout, package: str) -> str:
     ids=["review-warning", "notification-signal", "hard-block"],
 )
 def test_standalone_pr_modes(standalone: Checkout, mode: str, exit_code: int, level: str):
+    """Each mode reports a breaking pull request."""
     standalone.replace(STANDALONE_API, "self, message: str, *,", "self, *, message: str,")
     standalone.commit("Require a keyword for the exposed send method")
 
     result = standalone.run("--base", "released", "--head", "HEAD", "--mode", mode)
 
-    assert result.returncode == exit_code
-    assert result.stdout == ""
-    assert f"{STANDALONE_API}:8: {level} [signature-changed] relay_client.api.Client._send" in (
-        result.stderr
-    )
-    assert "old: _send(self, message:" in result.stderr
-    assert "new: _send(self, *, message:" in result.stderr
-    assert "pyproject.toml: Increase the major release line." in result.stderr
+    _assert_break_reported(result, exit_code, level)
+
+
+def _assert_connect_in_manifest(unit, finding):
+    assert finding["symbol"] == "relay_client.api.connect"
+    assert unit["base_manifest"] == unit["head_manifest"] == "pyproject.toml"
+    assert unit["decision"]["base_version"] == "1.4.2"
+
+
+def _assert_compared_commits(standalone, report, head):
+    assert report["base"]["commit"] == standalone.git("rev-parse", "released")
+    assert report["head"]["commit"] == head
+    assert report["breaking"] is True
+
+
+def _assert_release_decision(standalone, report, head, version, status):
+    _assert_compared_commits(standalone, report, head)
+    (unit,) = report["release_units"]
+    (finding,) = unit["findings"]
+    _assert_connect_in_manifest(unit, finding)
+    assert unit["decision"]["head_version"] == version
+    assert unit["decision"]["status"] == ("satisfied" if status == 0 else "insufficient")
 
 
 @pytest.mark.parametrize(
@@ -114,6 +166,7 @@ def test_standalone_pr_modes(standalone: Checkout, mode: str, exit_code: int, le
     ids=["patch-blocked", "minor-blocked", "minor-policy", "major-approved"],
 )
 def test_standalone_release_policy(standalone: Checkout, version: str, bump: str, status: int):
+    """Only a large enough bump satisfies enforce mode."""
     standalone.replace(
         STANDALONE_API, "endpoint: str, timeout: float", "endpoint: str, *, wait: float"
     )
@@ -124,19 +177,11 @@ def test_standalone_release_policy(standalone: Checkout, version: str, bump: str
         "--base", "released", "--head", head, "--mode", "enforce", "--bump", bump, status=status
     )
 
-    assert report["base"]["commit"] == standalone.git("rev-parse", "released")
-    assert report["head"]["commit"] == head
-    assert report["breaking"] is True
-    (unit,) = report["release_units"]
-    (finding,) = unit["findings"]
-    assert finding["symbol"] == "relay_client.api.connect"
-    assert unit["base_manifest"] == unit["head_manifest"] == "pyproject.toml"
-    assert unit["decision"]["base_version"] == "1.4.2"
-    assert unit["decision"]["head_version"] == version
-    assert unit["decision"]["status"] == ("satisfied" if status == 0 else "insufficient")
+    _assert_release_decision(standalone, report, head, version, status)
 
 
 def test_standalone_private_and_compatible_edits_pass(standalone: Checkout):
+    """Private and compatible edits are accepted."""
     standalone.replace(STANDALONE_API, "timeout: float = 5.0", "timeout: float = 5.0, *, tls=True")
     standalone.replace(
         STANDALONE_API, "_record_metrics(self, duration: float)", "_record_metrics(self)"
@@ -152,6 +197,7 @@ def test_standalone_private_and_compatible_edits_pass(standalone: Checkout):
 
 
 def test_standalone_glob_exposure_in_worktree_only(standalone: Checkout):
+    """Uncommitted files matched by a glob are checked."""
     standalone.replace(STANDALONE_API, "self, channel: str, *,", "self, *, channel: str,")
 
     committed = standalone.report("--base", "released", "--head", "HEAD", "--mode", "signal")
@@ -164,53 +210,88 @@ def test_standalone_glob_exposure_in_worktree_only(standalone: Checkout):
     assert finding["new_file"] == STANDALONE_API
 
 
+def _assert_old_definition(finding):
+    assert finding["code"] == "removed"
+    assert finding["symbol"] == "relay_client.api.connect"
+    assert finding["old_file"] == STANDALONE_API
+
+
+def _assert_connect_removed(report):
+    (unit,) = report["release_units"]
+    (finding,) = unit["findings"]
+    _assert_old_definition(finding)
+    assert finding["new_signature"] is None
+
+
 def test_standalone_removing_a_tach_export_is_a_break(standalone: Checkout):
+    """Dropping a name from Tach counts as removing it."""
     standalone.replace("tach.toml", '"connect", ', "")
     standalone.commit("Remove connect from the public interface")
 
     report = standalone.report(
         "--base", "released", "--head", "HEAD", "--mode", "enforce", status=1
     )
-    (unit,) = report["release_units"]
-    (finding,) = unit["findings"]
-    assert finding["code"] == "removed"
-    assert finding["symbol"] == "relay_client.api.connect"
-    assert finding["old_file"] == STANDALONE_API
-    assert finding["new_signature"] is None
+    _assert_connect_removed(report)
+
+
+def _assert_parse_message(result):
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert STANDALONE_API in result.stderr
+
+
+def _assert_syntax_error(result):
+    _assert_parse_message(result)
+    assert "invalid syntax" in result.stderr
 
 
 def test_standalone_bad_source_is_a_check_error_even_in_warn_mode(standalone: Checkout):
+    """Unreadable source is an error in every mode."""
     standalone.replace(STANDALONE_API, "def connect(endpoint:", "def connect(:")
     standalone.commit("Introduce a syntax error in the exposed API module")
 
     result = standalone.run(
         "--base", "released", "--head", "HEAD", "--mode", "warn", "--format", "json"
     )
-    assert result.returncode == 2
-    assert result.stdout == ""
-    assert STANDALONE_API in result.stderr
-    assert "invalid syntax" in result.stderr
+    _assert_syntax_error(result)
 
 
-def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
+def _report_split_bumps(monorepo):
     monorepo.replace(CLIENT_API, "_send(self, message:", "_send(self, *, message:")
     monorepo.replace(EVENTS_API, "topic: str, payload:", "topic: str, *, payload:")
     monorepo.replace(CLIENT_MANIFEST, '"1.4.2"', '"2.0.0"')
     monorepo.replace(EVENTS_MANIFEST, '"7.2.0"', '"7.3.0"')
     monorepo.commit("Break client and events APIs with separate release versions")
 
-    report = monorepo.report(
+    return monorepo.report(
         "--base", "released", "--head", "HEAD", "--mode", "enforce", status=1, cwd="packages/client"
     )
+
+
+def _split_release_units(monorepo):
+    report = _report_split_bumps(monorepo)
     units = {unit["head_manifest"]: unit for unit in report["release_units"]}
     assert set(units) == {CLIENT_MANIFEST, EVENTS_MANIFEST}
-    client = units[CLIENT_MANIFEST]
-    events = units[EVENTS_MANIFEST]
-    assert client["config"] == package_config(monorepo, "client")
-    assert events["config"] == package_config(monorepo, "events")
+
+    return units[CLIENT_MANIFEST], units[EVENTS_MANIFEST]
+
+
+def _assert_client_passes_alone(client, events):
     assert client["decision"]["status"] == "satisfied"
     assert events["decision"]["status"] == "insufficient"
     assert [item["symbol"] for item in client["findings"]] == ["relay_client.api.Client._send"]
+
+
+def _assert_independent_decisions(monorepo, client, events):
+    assert client["config"] == package_config(monorepo, "client")
+    assert events["config"] == package_config(monorepo, "events")
+    _assert_client_passes_alone(client, events)
+
+
+def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
+    """Each package needs its own version bump."""
+    client, events = _split_release_units(monorepo)
+    _assert_independent_decisions(monorepo, client, events)
     assert [item["symbol"] for item in events["findings"]] == [
         "relay_events.publisher.publish_event",
     ]
@@ -230,6 +311,7 @@ def test_monorepo_packages_need_independent_bumps(monorepo: Checkout):
 
 
 def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
+    """Every configuration is checked unless one is chosen."""
     expected_configs = {
         package_config(monorepo, package) for package in ("client", "events", "plugins")
     }
@@ -266,6 +348,25 @@ def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
     assert scoped["release_units"] == expected
 
 
+def _assert_plugin_unit(monorepo, unit):
+    assert unit["decision"]["head_version"] is None
+    assert unit["decision"]["status"] == "unknown"
+    assert unit["head_manifest"] == PLUGINS_MANIFEST
+
+
+def _assert_awaiting_decision(monorepo, unit):
+    _assert_plugin_unit(monorepo, unit)
+    assert unit["config"] == package_config(monorepo, "plugins")
+
+
+def _assert_hook_decision(unit, decision):
+    assert unit["decision"]["status"] == decision
+    assert unit["decision"]["head_version"] is None
+
+    if decision == "satisfied":
+        assert unit["decision"]["base_version"] == "2026.12"
+
+
 @pytest.mark.parametrize(
     ("approved_bump", "decision", "status"),
     [(None, "unknown", 1), ("minor", "insufficient", 1), ("major", "satisfied", 0)],
@@ -274,6 +375,7 @@ def test_monorepo_discovery_and_explicit_config_selection(monorepo: Checkout):
 def test_monorepo_package_with_external_release_decision(
     monorepo: Checkout, tmp_path: Path, approved_bump: str | None, decision: str, status: int
 ):
+    """A hook can decide for a package."""
     monorepo.replace(PLUGINS_API, "handle: Callable", "handler: Callable")
     monorepo.replace(PLUGINS_API, "handle.__name__", "handler.__name__")
     head = monorepo.commit("Rename an exposed plugin registration argument")
@@ -281,10 +383,7 @@ def test_monorepo_package_with_external_release_decision(
 
     signal = monorepo.report(*args, "--mode", "signal", status=1)
     (unit,) = signal["release_units"]
-    assert unit["decision"]["head_version"] is None
-    assert unit["decision"]["status"] == "unknown"
-    assert unit["head_manifest"] == PLUGINS_MANIFEST
-    assert unit["config"] == package_config(monorepo, "plugins")
+    _assert_awaiting_decision(monorepo, unit)
 
     state = tmp_path / "release-service.json"
     confirmed = (
@@ -304,13 +403,11 @@ def test_monorepo_package_with_external_release_decision(
         status=status,
     )
     (unit,) = enforced["release_units"]
-    assert unit["decision"]["status"] == decision
-    assert unit["decision"]["head_version"] is None
-    if decision == "satisfied":
-        assert unit["decision"]["base_version"] == "2026.12"
+    _assert_hook_decision(unit, decision)
 
 
 def test_pr_merge_uses_target_branch_version_as_baseline(standalone: Checkout):
+    """The target branch supplies the old version."""
     standalone.git("switch", "-q", "-c", "feature")
     standalone.replace(STANDALONE_API, "self, channel: str, *,", "self, *, channel: str,")
     standalone.commit("Break the stream API in a pull request")
