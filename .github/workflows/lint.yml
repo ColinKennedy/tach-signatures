@@ -24,6 +24,10 @@ jobs:
             command: ruff check .
           - name: mypy
             command: mypy --strict
+          - name: make-space
+            command: make-space check src tests/*.py
+          - name: wanna-split
+            command: wanna-split src tests/*.py
     steps:
       - uses: actions/checkout@v7
         with:

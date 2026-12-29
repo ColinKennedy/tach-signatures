@@ -180,7 +180,8 @@ Run the linter's offline regression tests with `uv run pytest`.
 
 PRs targeting `master` run pytest with both optional backends on Python 3.11
 and the latest stable Python 3 release. They also run Ruff, strict mypy,
-privata, deadcode, and `tach-signatures git --mode enforce --bump major`.
+privata, deadcode, make-space, wanna-split, and
+`tach-signatures git --mode enforce --bump major`.
 The API check compares the base with GitHub's proposed merge. A breaking
 change to an exposed callable requires a higher major version in
 `pyproject.toml`.

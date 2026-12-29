@@ -332,6 +332,19 @@ wheels = [
 ]
 
 [[package]]
+name = "make-space"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/5a/2d59acfbfd7eb1d8e09b224da55956cf9ec1f8f58e7408eaf5b9cf011d1f/make_space-0.1.0.tar.gz", hash = "sha256:5c06af811fbd87bade2cc92ab432cfe9947668103f5cd15d966c2a019bb1ecda", size = 73298, upload-time = "2026-12-28T04:27:08.213Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5a/e3/51016f065d8aabe8b27ac0f14baa86f1b74a059038ac0ae8651614e84d65/make_space-0.1.0-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:15872b034bd189c110e8002635cf90645c251ac1f747274ef83b026c19454397", size = 1376877, upload-time = "2026-12-28T04:27:00.449Z" },
+    { url = "https://files.pythonhosted.org/packages/57/80/41a4e7ff08f9e194a6548239a9b5fd38dde691782a657f1c428da5aaaa8a/make_space-0.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:3db2e7e233ecf9df8fde3704cdc7e62c0ebd11cedc4eb5ffe41f18431e3010d0", size = 1286714, upload-time = "2026-12-28T04:27:02.228Z" },
+    { url = "https://files.pythonhosted.org/packages/19/8d/e8ddf329c3f5d06acc58cacc7911717c04ffdedc1da2b468509f0391b7db/make_space-0.1.0-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:a1c934a3024f76bce053b70768dccc932286293f71ffc0146bbd5904d2a58e44", size = 1327737, upload-time = "2026-12-28T04:27:03.93Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/38/0156867978e6f2fb7cd8ef837228be1eb4348ec04568e827d35b4242f234/make_space-0.1.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:be70edf9e9904c51cd06e6a6102178435216f161d7fe25e0fc10099f7ce8876f", size = 1420268, upload-time = "2026-12-28T04:27:05.356Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/1c/143b29f8311df40bbdbe84820b23570ce16f8c9c86685596309b670818df/make_space-0.1.0-py3-none-win_amd64.whl", hash = "sha256:6beb9eca7cb1ae4616401cb9dd0db542718f187c888a1af151548b4d4660a0d1", size = 1405584, upload-time = "2026-12-28T04:27:06.735Z" },
+]
+
+[[package]]
 name = "mypy"
 version = "2.5.0"
 source = { registry = "https://pypi.org/simple" }
@@ -462,12 +475,13 @@ wheels = [
 ]
 
 [[package]]
-name = "privata"
-version = "0.11.1"
+name = "privatable"
+version = "0.16.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/30/b0/24af0c618527d2850572fea4420ab389e84be5629c485504a463090a50b1/privata-0.11.1.tar.gz", hash = "sha256:f73cc27335c1faaf989d282bde8191650d55a76b7e929c301089777b710ec62b", size = 133279, upload-time = "2026-12-06T17:16:58.367Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/83/b46b217c4da649c9d8bd3b9d5ee449ef2ca48409b2f2f8d9b285470748b5/privatable-0.16.1.tar.gz", hash = "sha256:c5e8df79ac37ff6e4213cfbe4bc2d67a44832bcc6b424b85fb5a92f8001c328b", size = 75769, upload-time = "2026-12-29T00:37:39.25Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/53/db/736ecc6137a8f9e756354dae65ef649f27d30dfd9a2e9af01226c2809ed4/privata-0.11.1-py3-none-any.whl", hash = "sha256:b59179045b0294fc0e8bf4d6638cb3c4ba43e4856a9eee05decd393c7e689b14", size = 49370, upload-time = "2026-12-06T17:16:56.851Z" },
+    { url = "https://files.pythonhosted.org/packages/72/cf/2c0502a888db896cc73a9b4ec2b40848ca84278bc00e8cf81199973e1ef0/privatable-0.16.1-cp310-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:3c5f20bd4e7b8d95ed0a46152d0e151f532626d93f54310a3dce05ac21bab30b", size = 2286532, upload-time = "2026-12-29T00:37:35.988Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/a5/a4a1df5152a1ed2784b6b56c7cf29abc53b4be0bfc03e1df0254b2933c21/privatable-0.16.1-cp310-abi3-win_amd64.whl", hash = "sha256:d81849b0e7b86ec658deda3ba6413aea2da0987af05aeafc324dfd929124ef36", size = 2192005, upload-time = "2026-12-29T00:37:37.846Z" },
 ]
 
 [[package]]
@@ -802,10 +816,12 @@ pidiff = [
 [package.dev-dependencies]
 dev = [
     { name = "lapsed" },
+    { name = "make-space" },
     { name = "mypy" },
-    { name = "privata" },
+    { name = "privatable" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "wanna-split" },
 ]
 
 [package.metadata]
@@ -821,10 +837,12 @@ provides-extras = ["griffe", "pidiff"]
 [package.metadata.requires-dev]
 dev = [
     { name = "lapsed", specifier = ">=3.4.0" },
+    { name = "make-space", specifier = ">=0.1.0" },
     { name = "mypy", specifier = ">=2.5.0" },
-    { name = "privata", specifier = ">=0.11.1" },
+    { name = "privatable", specifier = "~=0.16.1" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.11" },
+    { name = "wanna-split", specifier = "~=0.1.2" },
 ]
 
 [[package]]
@@ -862,6 +880,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/66/6c/59cf0e953613f572308f540b44c9e0114163716fb233df2ae2a3ae7b176e/virtualenv-api-2.1.18.tar.gz", hash = "sha256:2115cceaeab27faf2909780c442f4ee7a33fda9a49fe8255967432290a0557af", size = 7376, upload-time = "2020-02-03T01:10:20.84Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ee/cb/197bc3ba2a5f1d3af520f1acfb124dd696a63561c360abadd86619f54fad/virtualenv_api-2.1.18-py2.py3-none-any.whl", hash = "sha256:7b9227a32b97dfddfc1f362cbd78ab768226be663c2ae20c7182e6d428268c28", size = 9521, upload-time = "2020-02-03T01:10:24.625Z" },
+]
+
+[[package]]
+name = "wanna-split"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/cc/0b/c25adc218be53de84ff0b026ed7327180a4257e98ce6eb2d6cfcd6bdc5a2/wanna_split-0.1.4.tar.gz", hash = "sha256:1660e31d2ad7c772025876683c3eddf5f3de0231372b4830e9529b62083820e1", size = 275591, upload-time = "2026-12-28T08:48:14.922Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/03/26/2ff793cf318154991d17b1dcb0c6dead873613fc0de621a7818ad554b455/wanna_split-0.1.4-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:d96fb6045a4170a2c803f01c44cc43b9dbc0d53f49f53652dee309085b271741", size = 2701649, upload-time = "2026-12-28T08:48:06.56Z" },
+    { url = "https://files.pythonhosted.org/packages/db/22/4754dd64d8778f4e7c2483cdd9b1c1e44830432f5e89b0faf1d8a4fa8bed/wanna_split-0.1.4-py3-none-macosx_11_0_arm64.whl", hash = "sha256:8a146d39ac6af8684650806dc18e95560e24c69caf08441b95d3413e71383e0c", size = 2589300, upload-time = "2026-12-28T08:48:08.302Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/f1/3e185782981aba91c2a15daaedae49928bbde13186172700d1537cb1d5df/wanna_split-0.1.4-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:7c429d8b40977d859b0e3b0b04dcde7662d27f7dbabac9c2b70d162511fe055d", size = 2623292, upload-time = "2026-12-28T08:48:10.49Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/43/b839895967bd5a8e3d84679cd394733ddf204e709017f9baa2c3f6beadb9/wanna_split-0.1.4-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1ce956471b6df67196034c12862081f0e8e740101612a3ec0be89f9ada22dd2b", size = 2786414, upload-time = "2026-12-28T08:48:11.996Z" },
+    { url = "https://files.pythonhosted.org/packages/81/8d/bd7af795e3c2b1fb7c9c12efbb5fc6f5fcb0dec04ed31a5525d3910a8bf5/wanna_split-0.1.4-py3-none-win_amd64.whl", hash = "sha256:bace3763df208396d76f847e2e492e942c1b74eb924f361b888bf32f3dd36f07", size = 2716405, upload-time = "2026-12-28T08:48:13.59Z" },
 ]
 
 [[package]]

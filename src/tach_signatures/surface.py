@@ -68,7 +68,9 @@ class _Module:
                 else alias.name.split(".")[0]
                 for alias in node.names
             }
+
         source = self.source_of(node)
+
         return {
             alias.asname or alias.name: f"{source}.{alias.name}" if source else alias.name
             for alias in node.names
@@ -78,17 +80,25 @@ class _Module:
     def source_of(self, node: ast.ImportFrom) -> str:
         if not node.level:
             return node.module or ""
+
+        parts = self.parent_parts(node.level)
+
+        return ".".join([*parts, *([node.module] if node.module else [])])
+
+    def parent_parts(self, level: int) -> list[str]:
         parts = self.name.split(".") if self.name else []
         is_package = self.file.rpartition("/")[2] == "__init__.py"
-        drop = node.level - 1 if is_package else node.level
-        parts = parts[: max(len(parts) - drop, 0)]
-        return ".".join([*parts, *([node.module] if node.module else [])])
+        drop = level - 1 if is_package else level
+
+        return parts[: max(len(parts) - drop, 0)]
 
     def imports(self) -> dict[str, str]:
         result: dict[str, str] = {}
+
         for node in _direct_statements(self.tree):
             if isinstance(node, ast.Import | ast.ImportFrom):
                 result.update(self.import_names(node))
+
         return result
 
 
@@ -102,19 +112,23 @@ class _Class:
 
     def resolve(self, node: ast.expr) -> str:
         first, dot, rest = ast.unparse(node).partition(".")
+
         return self.imports.get(first, first) + dot + rest
 
     def dataclass_decorator(self) -> ast.expr | None:
         for decorator in self.node.decorator_list:
             target = decorator.func if isinstance(decorator, ast.Call) else decorator
+
             if self.resolve(target) == "dataclasses.dataclass":
                 return decorator
+
         return None
 
 
 def _keywords(node: ast.expr) -> dict[str, ast.expr]:
     if not isinstance(node, ast.Call):
         return {}
+
     return {item.arg: item.value for item in node.keywords if item.arg}
 
 
@@ -141,7 +155,14 @@ class _Project:
         if name not in self.modules:
             found = self.lookup(name)
             self.modules[name] = _parse(name, *found) if found else None
+
         return self.modules[name]
+
+    def split(self, dotted: str) -> tuple[_Module | None, str]:
+        """Load the module that a dotted name belongs to, and return the rest."""
+        source, _, name = dotted.rpartition(".")
+
+        return (self.module(source) if source else None), name
 
     def find(
         self, dotted: str, seen: frozenset[str] = frozenset()
@@ -149,13 +170,16 @@ class _Project:
         """Follow imports to the statement that defines a dotted name."""
         if dotted in seen:
             return None
+
         seen = seen | {dotted}
-        source, _, name = dotted.rpartition(".")
-        module = self.module(source) if source else None
+        module, name = self.split(dotted)
+
         if module is None:
             return None
+
         found: tuple[_Module, ast.stmt] | None = None
         stars = []
+
         for node in _direct_statements(module.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 if node.name == name:
@@ -167,8 +191,10 @@ class _Project:
                     found = self.find(target, seen) or found
             elif name in _assigned(node):
                 found = module, node
+
         for star in stars:
             found = found or self.find(f"{star}.{name}", seen)
+
         return found
 
     def class_(self, module: _Module, node: ast.ClassDef) -> _Class:
@@ -177,25 +203,34 @@ class _Project:
             for child in _direct_statements(module.tree)
             if isinstance(child, ast.ClassDef) and child.lineno < node.lineno
         }
+
         return _Class(node, module, module.imports(), known)
 
     def parents(self, item: _Class) -> tuple[list[_Class], bool]:
         """Return readable base classes and whether every base could be read."""
         result, complete = [], True
+
         for base in item.node.bases:
             plain = _subscripted(base)
             dotted = item.resolve(plain)
+
             if dotted in _EMPTY_BASES or dotted in ("typing.NamedTuple", "typing.TypedDict"):
                 continue
+
             local = item.known.get(ast.unparse(plain))
+
             if local is not None:
                 result.append(self.class_(local.module, local.node))
+
                 continue
+
             found = self.find(dotted)
+
             if found and isinstance(found[1], ast.ClassDef):
                 result.append(self.class_(found[0], found[1]))
             else:
                 complete = False
+
         return result, complete
 
     def lineage(self, item: _Class) -> tuple[list[_Class], bool]:
@@ -203,16 +238,20 @@ class _Project:
         order: list[_Class] = []
         complete = True
         pending, visited = [item], set()
+
         while pending:
             current = pending.pop(0)
             key = current.module.file, current.node.lineno
+
             if key in visited:
                 continue
+
             visited.add(key)
             order.append(current)
             parents, readable = self.parents(current)
             complete = complete and readable
             pending[:0] = parents
+
         return order, complete
 
 
@@ -221,6 +260,7 @@ def _parse(name: str, file: str, source: bytes) -> _Module:
         tree = ast.parse(source, filename=file, type_comments=True)
     except (SyntaxError, ValueError) as error:
         raise CheckError(f"{file}: {error}") from error
+
     return _Module(name, file, tree)
 
 
@@ -232,6 +272,7 @@ def _assigned(node: ast.stmt) -> list[str]:
     else:
         alias: object = getattr(node, "name", None)
         targets = [alias] if isinstance(alias, ast.Name) else []
+
     return [target.id for target in targets if isinstance(target, ast.Name)]
 
 
@@ -239,56 +280,78 @@ def _value(file: str, name: str, node: ast.stmt, keep_value: bool) -> Signature:
     """Describe a variable, class attribute, enum member or type alias."""
     kind, described = "attribute", None
     value: ast.expr | None = getattr(node, "value", None)
+
     if isinstance(node, ast.AnnAssign):
         described = ast.unparse(node.annotation)
+
         if described.endswith("TypeAlias"):
             kind, described = "type alias", expression(value)
     elif type(node).__name__ == "TypeAlias":
         kind, described = "type alias", expression(value)
     elif isinstance(value, (ast.Subscript, ast.BinOp, ast.Name, ast.Attribute)):
         kind, described = "type alias", ast.unparse(value)
+
     if keep_value:
         described = expression(value)
+
     display = f"{name}: {described}" if described else name
+
     return Signature(file, node.lineno, name, kind, (), described, (), display)
 
 
 def _dataclass_fields(project: _Project, item: _Class) -> dict[str, Argument]:
     """List constructor arguments in field order, starting with those of base classes."""
     result: dict[str, Argument] = {}
+
     for current in reversed(project.lineage(item)[0]):
         decorator = current.dataclass_decorator()
         typed = _is_typed_dict(current)
+
         if decorator is None and not typed:
             continue
+
         options = _keywords(decorator) if decorator else {}
         keyword_only = typed or _is_constant(options.get("kw_only"), True)
         total = not _is_constant(_class_keywords(current).get("total"), False)
+
         for name, node in _annotated_fields(current):
             kind = current.resolve(_subscripted(node.annotation))
+
             if kind == "typing.ClassVar":
                 continue
+
             if kind == "dataclasses.KW_ONLY":
                 keyword_only = True
+
                 continue
+
             default = expression(node.value)
+
             if typed:
                 optional = kind.endswith(".NotRequired") or (
                     not total and not kind.endswith(".Required")
                 )
                 default = "..." if optional else None
+
             field_keyword_only = keyword_only
             value = node.value
+
             if isinstance(value, ast.Call) and current.resolve(value.func) == "dataclasses.field":
                 extra = _keywords(value)
+
                 if _is_constant(extra.get("init"), False):
                     result.pop(name, None)
+
                     continue
+
                 if "kw_only" in extra:
                     field_keyword_only = _is_constant(extra["kw_only"], True)
+
                 default = expression(extra.get("default"))
+
                 if factory := extra.get("default_factory"):
                     default = f"<factory {ast.unparse(factory)}>"
+
             result[name] = Argument(
                 name,
                 ParameterKind.KEYWORD_ONLY
@@ -297,6 +360,7 @@ def _dataclass_fields(project: _Project, item: _Class) -> dict[str, Argument]:
                 default,
                 ast.unparse(node.annotation),
             )
+
     return result
 
 
@@ -325,11 +389,14 @@ def _generated(item: _Class, fields: list[Argument]) -> Signature:
     keyword_only = [arg for arg in fields if arg.kind == ParameterKind.KEYWORD_ONLY]
     ordered = [arg for arg in fields if arg not in keyword_only] + keyword_only
     display = ["self"]
+
     for arg in ordered:
         if arg.kind == ParameterKind.KEYWORD_ONLY and "*" not in display:
             display.append("*")
+
         text = f"{arg.name}: {arg.annotation}" if arg.annotation else arg.name
         display.append(text if arg.default is None else f"{text} = {arg.default}")
+
     return Signature(
         item.module.file,
         item.node.lineno,
@@ -355,6 +422,7 @@ def _post_init_raises(order: list[_Class]) -> tuple[str, ...]:
         for node in _direct_statements(current.node):
             if isinstance(node, ast.FunctionDef) and node.name == "__post_init__":
                 return raised_by(node, current.imports)
+
     return ()
 
 
@@ -365,16 +433,22 @@ def _constructor(project: _Project, item: _Class) -> Signature | None:
 
     """
     order, complete = project.lineage(item)
+
     for current in order:
         if written := _written_constructors(current):
             node = written[-1]
             signature = callable_signature(node, current.module.file, current.imports, True)
+
             return replace(signature, name="__init__")
+
         decorator = current.dataclass_decorator()
         generates = decorator and not _is_constant(_keywords(decorator).get("init"), False)
+
         if generates or _is_typed_dict(current):
             generated = _generated(item, list(_dataclass_fields(project, current).values()))
+
             return replace(generated, raises=_post_init_raises(order))
+
         if _has_base(current, "typing.NamedTuple"):
             fields = [
                 Argument(
@@ -385,13 +459,17 @@ def _constructor(project: _Project, item: _Class) -> Signature | None:
                 )
                 for name, node in _annotated_fields(current)
             ]
+
             return _generated(item, fields)
+
     protocol = any(
         item.resolve(_subscripted(base)) == "typing.Protocol" for base in item.node.bases
     )
     plain = all(item.resolve(node) in _PLAIN_DECORATORS for node in item.node.decorator_list)
+
     if complete and plain and not protocol and not item.node.keywords:
         return _generated(item, [])
+
     return None
 
 
@@ -413,6 +491,7 @@ class _Reader:
             (part for part in ("setter", "deleter") if f"{node.name}.{part}" in names), ""
         )
         qualified = ".".join((*path, name)) + (f"@{accessor}" if accessor else "")
+
         return qualified, callable_signature(node, file, imports, bool(path))
 
     def class_(
@@ -421,9 +500,11 @@ class _Reader:
         """Yield a class and its members, including inherited ones."""
         owner = path[-1]
         prefix = ".".join(path)
+
         if covered:
             bases = tuple(item.resolve(base) for base in item.node.bases)
             display = f"class {owner}({', '.join(bases)})"
+
             yield (
                 prefix,
                 Signature(
@@ -441,40 +522,52 @@ class _Reader:
 
         def exposed(name: str, *, method: bool = False) -> bool:
             public = _is_public(name)
+
             return (covered and public) or self.selection.exposes(
                 name, owner, private_method=method and not public
             )
 
         claimed: set[str] = set()
         enum = _is_enum(self.project, item)
+
         for current in self.project.lineage(item)[0]:
             defined: set[str] = set()
+
             for node in _direct_statements(current.node):
                 if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                     defined.add(node.name)
+
                     if node.name not in claimed and exposed(node.name, method=True):
                         yield self.function(
                             node, current.module.file, current.imports, path, node.name
                         )
                 elif isinstance(node, ast.ClassDef):
                     defined.add(node.name)
+
                     if node.name not in claimed:
                         nested = _Class(node, current.module, current.imports, current.known)
+
                         yield from self.class_(nested, (*path, node.name), exposed(node.name))
                 else:
                     for name in _assigned(node):
                         defined.add(name)
+
                         if name not in claimed and exposed(name):
                             signature = _value(current.module.file, name, node, enum)
+
                             yield f"{prefix}.{name}", signature
+
             claimed |= defined
+
         written = _written_constructors(item)
         wanted = not written and (covered or self.selection.exposes("__init__", owner))
+
         if wanted and "__init__" not in claimed and (made := _constructor(self.project, item)):
             yield f"{prefix}.__init__", made
 
     def module(self, module: _Module) -> Iterator[tuple[str, Signature]]:
         imports: dict[str, str] = {}
+
         for node in _direct_statements(module.tree):
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 if self.selection.exposes(node.name, None):
@@ -482,10 +575,12 @@ class _Reader:
             elif isinstance(node, ast.ClassDef):
                 covered = self.selection.exposes(node.name, None)
                 item = self.project.class_(module, node)
+
                 yield from self.class_(item, (node.name,), covered)
             elif isinstance(node, ast.Import | ast.ImportFrom):
                 names = module.import_names(node)
                 imports.update(names)
+
                 for name, target in names.items():
                     if self.selection.exposes(name, None):
                         yield from self.reexport(name, target)
@@ -497,9 +592,12 @@ class _Reader:
     def reexport(self, name: str, target: str) -> Iterator[tuple[str, Signature]]:
         """Check an imported public name against its definition."""
         found = self.project.find(target)
+
         if found is None:
             return
+
         module, node = found
+
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             yield self.function(node, module.file, module.imports(), (), name)
         elif isinstance(node, ast.ClassDef):
@@ -519,6 +617,7 @@ def _returned_names(module: _Module) -> dict[str, str]:
         for node in ast.walk(module.tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     )
+
     return {
         node.name: ast.unparse(node.returns).rpartition(".")[2]
         for node in functions
@@ -526,18 +625,21 @@ def _returned_names(module: _Module) -> dict[str, str]:
     }
 
 
+def _exception_name(name: str, helpers: dict[str, str]) -> str | None:
+    if not name.lstrip("_")[:1].islower():
+        return name
+
+    if returned := helpers.get(name):
+        return returned if returned[:1].isupper() else None
+
+    return name if name in _LOWERCASE_EXCEPTIONS else None
+
+
 def _exception_names(raised: tuple[str, ...], helpers: dict[str, str]) -> tuple[str, ...]:
     """Replace helpers that build an exception, such as ``raise _invalid(x)``."""
-    result = set()
-    for name in raised:
-        if not name.lstrip("_")[:1].islower():
-            result.add(name)
-        elif returned := helpers.get(name):
-            if returned[:1].isupper():
-                result.add(returned)
-        elif name in _LOWERCASE_EXCEPTIONS:
-            result.add(name)
-    return tuple(sorted(result))
+    result = {_exception_name(name, helpers) for name in raised}
+
+    return tuple(sorted(name for name in result if name))
 
 
 def extract(
@@ -558,12 +660,15 @@ def extract(
     project = _Project(lookup or (lambda name: None))
     main = _parse(selection.module, file, source)
     helpers: dict[str, dict[str, str]] = {}
+
     for qualified, signature in _Reader(project, selection).module(main):
         if signature.raises:
             if signature.file not in helpers:
                 modules = [main, *(module for module in project.modules.values() if module)]
                 found = next(module for module in modules if module.file == signature.file)
                 helpers[signature.file] = _returned_names(found)
+
             raises = _exception_names(signature.raises, helpers[signature.file])
             signature = replace(signature, raises=raises)
+
         yield qualified, signature

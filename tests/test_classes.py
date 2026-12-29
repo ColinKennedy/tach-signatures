@@ -10,12 +10,15 @@ from tach_signatures.tach import Interface, Selection
 
 
 def surface(source, *expose):
+    """Extract the public signatures of a module."""
     selection = Selection(".", "api", (Interface(None, expose or ("C",)),), frozenset())
     code = textwrap.dedent(source).encode()
+
     return dict(extract(code, "api.py", selection))
 
 
 def constructor_reasons(old, new):
+    """List why changing one constructor to another breaks callers."""
     return differences(surface(old)["C.__init__"], surface(new)["C.__init__"])
 
 
@@ -57,6 +60,7 @@ PUBLIC = {
 
 
 def test_listed_class_covers_public_members():
+    """Listing a class exposes its public members."""
     assert set(surface(CLASS)) == PUBLIC
 
 
@@ -65,10 +69,12 @@ def test_listed_class_covers_public_members():
     [("C._hidden", "C._hidden"), ("C.__repr__", "C.__repr__"), ("_hidden", "C._hidden")],
 )
 def test_private_member_needs_its_own_entry(entry, symbol):
+    """A private member is public only when listed."""
     assert symbol in surface(CLASS, "C", entry)
 
 
 def test_member_entry_alone_does_not_cover_the_class():
+    """Listing one member does not expose the others."""
     assert set(surface(CLASS, "C.method")) == {"C.method"}
     assert set(surface(CLASS, "C.__init__")) == {"C.__init__"}
 
@@ -95,6 +101,7 @@ class C:
     ],
 )
 def test_compatible_dataclass_changes(addition):
+    """Compatible field changes pass."""
     assert not constructor_reasons(DATACLASS, DATACLASS + addition)
 
 
@@ -113,10 +120,12 @@ def test_compatible_dataclass_changes(addition):
     ],
 )
 def test_breaking_dataclass_changes(old, new):
+    """Breaking field changes are reported."""
     assert constructor_reasons(DATACLASS, DATACLASS.replace(old, new))
 
 
 def test_dataclass_constructor_includes_fields_of_a_base_in_the_module():
+    """Base class fields come first in the constructor."""
     old = """
     import dataclasses
 
@@ -132,6 +141,7 @@ def test_dataclass_constructor_includes_fields_of_a_base_in_the_module():
 
 
 def test_named_tuple_and_inherited_constructors():
+    """Generated and inherited constructors are described."""
     named = """
     from typing import NamedTuple
 
@@ -149,13 +159,18 @@ def test_named_tuple_and_inherited_constructors():
     assert constructor_reasons(inherited, inherited.replace("self, a", "self, a, b"))
 
 
-def test_adding_or_removing_an_init():
-    empty = "class C:\n    pass\n"
-    optional = "class C:\n    def __init__(self, a=1): pass\n"
-    required = "class C:\n    def __init__(self, a): pass\n"
+def _assert_init_changes(empty, optional, required):
     assert not constructor_reasons(empty, optional)
     assert constructor_reasons(empty, required)
     assert constructor_reasons(required, empty)
+
+
+def test_adding_or_removing_an_init():
+    """Writing or deleting ``__init__`` is compared by its arguments."""
+    empty = "class C:\n    pass\n"
+    optional = "class C:\n    def __init__(self, a=1): pass\n"
+    required = "class C:\n    def __init__(self, a): pass\n"
+    _assert_init_changes(empty, optional, required)
 
 
 @pytest.mark.parametrize(
@@ -168,4 +183,5 @@ def test_adding_or_removing_an_init():
     ],
 )
 def test_unknown_constructors_are_not_guessed(source):
+    """A constructor that cannot be read is left out."""
     assert "C.__init__" not in surface(source)
