@@ -39,6 +39,7 @@ method needs an exact name (`Client._send` or bare `_send`) or a member
 glob beginning with an underscore (`Client._*` or `Client._send_*`).
 Neither `Client.*` nor the bare regex `.*` opts into private methods.
 `__init__`, `__new__` and `__call__` remain public.
+[Listing a method](class-method-selection.md) replaces the class entry.
 
 Dataclass, `NamedTuple` and `TypedDict` constructors have no `def` in the
 source, so they are built from the annotated fields. A class with no

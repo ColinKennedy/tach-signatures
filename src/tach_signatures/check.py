@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 
 from .git import CheckError, Snapshot
 from .signatures import Signature, differences
-from .surface import Lookup, extract
+from .surface import IgnoredClass, Lookup, extract
 from .tach import Selection, selections
 
 
@@ -25,6 +25,28 @@ class Finding:
     new_line: int | None = None
     new_signature: str | None = None
     breaking: bool = True
+
+
+@dataclass(frozen=True)
+class IgnoredEntry:
+    """A class entry in one config that had no effect."""
+
+    config: str
+    ignored: IgnoredClass
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """The changes between two snapshots, and problems with the new configs."""
+
+    findings: list[Finding]
+    ignored: tuple[IgnoredEntry, ...]
+
+
+@dataclass(frozen=True)
+class _Surface:
+    signatures: dict[tuple[str, str, str], list[Signature]]
+    ignored: tuple[IgnoredClass, ...]
 
 
 def _config_files(base: Snapshot, head: Snapshot, specified: list[str]) -> list[str]:
@@ -62,24 +84,25 @@ def _lookup(tree: Snapshot, roots: list[str]) -> Lookup:
     return find
 
 
-def _surface(tree: Snapshot, config: str) -> dict[tuple[str, str, str], list[Signature]]:
+def _surface(tree: Snapshot, config: str) -> _Surface:
     selected = selections(tree, config)
     tree.load(list(selected))
 
     return _signatures(tree, selected)
 
 
-def _signatures(
-    tree: Snapshot, selected: dict[str, Selection]
-) -> dict[tuple[str, str, str], list[Signature]]:
+def _signatures(tree: Snapshot, selected: dict[str, Selection]) -> _Surface:
     result = defaultdict(list)
+    ignored: list[IgnoredClass] = []
     lookup = _lookup(tree, sorted({selection.root for selection in selected.values()}))
 
     for file, selection in selected.items():
-        for qualified, signature in extract(tree.read(file), file, selection, lookup):
+        for qualified, signature in extract(
+            tree.read(file), file, selection, lookup, ignored.append
+        ):
             result[selection.root, selection.module, qualified].append(signature)
 
-    return result
+    return _Surface(result, tuple(ignored))
 
 
 def _closest(before: Signature, candidates: list[Signature]) -> Signature:
@@ -91,12 +114,15 @@ def _closest(before: Signature, candidates: list[Signature]) -> Signature:
     return min(candidates, key=change_count)
 
 
-def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]:
+def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> Comparison:
     """Find public API changes between two snapshots."""
     findings = []
+    ignored: list[IgnoredEntry] = []
 
     for config in _config_files(base, head, configs):
-        old, new = _surface(base, config), _surface(head, config)
+        previous_surface, new_surface = _surface(base, config), _surface(head, config)
+        old, new = previous_surface.signatures, new_surface.signatures
+        ignored.extend(IgnoredEntry(config, item) for item in new_surface.ignored)
         old_counts = Counter((module, name) for _, module, name in old)
         new_counts = Counter((module, name) for _, module, name in new)
         relocated = {
@@ -201,4 +227,4 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
                 )
             )
 
-    return findings
+    return Comparison(findings, tuple(ignored))

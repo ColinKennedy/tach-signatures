@@ -46,6 +46,10 @@ PUBLIC = {
 }
 
 
+# ``C.*`` also matches a private nested class, which is not a method.
+STARRED_PRIVATE_CLASS = {"C._Secret", "C._Secret.__init__", "C._Secret.method"}
+
+
 DATACLASS = """
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from typing import ClassVar
@@ -82,6 +86,43 @@ def test_listed_class_covers_public_members():
 def test_private_member_needs_its_own_entry(entry, symbol):
     """A private member is public only when listed."""
     assert symbol in surface(CLASS, "C", entry)
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        (("C.method",), {"C.method"}),
+        (("C._hidden",), {"C._hidden"}),
+        (("C.method", "C.build"), {"C.method", "C.build"}),
+        (("C.__init__",), {"C.__init__"}),
+        (("C.stat*",), {"C.static"}),
+        (("C.*",), PUBLIC - {"C"} | STARRED_PRIVATE_CLASS),
+    ],
+)
+def test_listing_a_method_replaces_the_class_entry(entries, expected):
+    """With or without ``C``, only the listed methods are public."""
+    assert set(surface(CLASS, *entries)) == expected
+    assert set(surface(CLASS, "C", *entries)) == expected
+
+
+@pytest.mark.parametrize(
+    "entry", ["C.Nested", "C.missing", "C._*missing", "*.method", "Other.method"]
+)
+def test_entries_that_do_not_name_a_method_keep_the_class_covered(entry):
+    """Only a method listed under the class name narrows it."""
+    assert set(surface(CLASS, "C", entry)) >= PUBLIC
+
+
+def test_broad_patterns_are_not_narrowed():
+    """``.*`` still exposes everything when a private method is added."""
+    assert set(surface(CLASS, ".*", "C._hidden")) >= PUBLIC | {"C._hidden"}
+
+
+def test_inherited_and_generated_methods_narrow_the_class():
+    """Methods that the class does not write itself count too."""
+    inherited = "class Base:\n    def send(self): pass\nclass C(Base):\n    def read(self): pass\n"
+    assert {"C.send"} == set(surface(inherited, "C", "C.send"))
+    assert {"C.__init__"} == set(surface(DATACLASS, "C", "C.__init__"))
 
 
 def test_member_entry_alone_does_not_cover_the_class():

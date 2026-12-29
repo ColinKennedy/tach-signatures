@@ -39,6 +39,16 @@ _LOWERCASE_EXCEPTIONS = ("error", "gaierror", "herror", "timeout")
 
 
 @dataclass(frozen=True)
+class IgnoredClass:
+    """A class entry that member entries for the same class replace."""
+
+    name: str
+    file: str
+    line: int
+    entries: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class _Module:
     name: str
     file: str
@@ -219,9 +229,12 @@ class _Project:
 
 
 class _Reader:
-    def __init__(self, project: _Project, selection: Selection) -> None:
+    def __init__(
+        self, project: _Project, selection: Selection, warn: Callable[[IgnoredClass], None]
+    ) -> None:
         self.project = project
         self.selection = selection
+        self.warn = warn
 
     def function(
         self,
@@ -310,6 +323,34 @@ class _Reader:
         if wanted and "__init__" not in claimed and (made := _constructor(self.project, item)):
             yield f"{prefix}.__init__", made
 
+    def covers(self, item: _Class, name: str) -> bool:
+        """Whether every public member of a class is exposed.
+
+        Listing one of its methods, such as ``Client.send``, replaces a ``Client``
+        entry, so that only the listed methods are public.
+
+        """
+        methods = frozenset(
+            node.name
+            for current in self.project.lineage(item)[0]
+            for node in _direct_statements(current.node)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        )
+        # A generated constructor has no ``def`` to find.
+        entries = self.selection.entries_for_methods(name, methods | {"__init__"})
+
+        if not entries:
+            return self.selection.exposes(name, None)
+
+        if self.selection.exposes_without_naming(name):
+            return True
+
+        if self.selection.names(name):
+            qualified = f"{item.module.name}.{name}" if item.module.name else name
+            self.warn(IgnoredClass(qualified, item.module.file, item.node.lineno, entries))
+
+        return False
+
     def module(self, module: _Module) -> Iterator[tuple[str, Signature]]:
         imports: dict[str, str] = {}
 
@@ -318,16 +359,15 @@ class _Reader:
                 if self.selection.exposes(node.name, None):
                     yield self.function(node, module.file, imports, (), node.name)
             elif isinstance(node, ast.ClassDef):
-                covered = self.selection.exposes(node.name, None)
                 item = self.project.class_(module, node)
 
-                yield from self.class_(item, (node.name,), covered)
+                yield from self.class_(item, (node.name,), self.covers(item, node.name))
             elif isinstance(node, ast.Import | ast.ImportFrom):
                 names = module.import_names(node)
                 imports.update(names)
 
                 for name, target in names.items():
-                    if self.selection.exposes(name, None):
+                    if self.selection.exposes(name, None) or self.selection.member_entries(name):
                         yield from self.reexport(name, target)
             else:
                 for name in _assigned(node):
@@ -343,10 +383,14 @@ class _Reader:
 
         module, node = found
 
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(node, ast.ClassDef):
+            item = self.project.class_(module, node)
+
+            yield from self.class_(item, (name,), self.covers(item, name))
+        elif not self.selection.exposes(name, None):
+            return
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             yield self.function(node, module.file, module.imports(), (), name)
-        elif isinstance(node, ast.ClassDef):
-            yield from self.class_(self.project.class_(module, node), (name,), True)
         else:
             yield name, _value(module.file, name, node, False)
 
@@ -654,6 +698,7 @@ def extract(
     file: str,
     selection: Selection,
     lookup: Lookup | None = None,
+    warn: Callable[[IgnoredClass], None] = lambda ignored: None,
 ) -> Iterator[tuple[str, Signature]]:
     """Yield the public names that a selection exposes in one module.
 
@@ -662,13 +707,14 @@ def extract(
         file: Its repository path.
         selection: What Tach exposes from it.
         lookup: Finds other modules, to follow re-exports and base classes.
+        warn: Receives each class entry that member entries replace.
 
     """
     project = _Project(lookup or (lambda name: None))
     main = _parse(selection.module, file, source)
     helpers: dict[str, dict[str, str]] = {}
 
-    for qualified, signature in _Reader(project, selection).module(main):
+    for qualified, signature in _Reader(project, selection, warn).module(main):
         if signature.raises:
             if signature.file not in helpers:
                 modules = [main, *(module for module in project.modules.values() if module)]

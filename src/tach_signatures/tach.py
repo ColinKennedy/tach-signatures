@@ -15,6 +15,8 @@ from .git import CheckError, Snapshot
 
 _Pattern = TypeVar("_Pattern", bound=Regex | None)
 
+_MEMBER_SEPARATOR = "."
+
 
 @dataclass(frozen=True)
 class Interface:
@@ -41,14 +43,9 @@ class Interface:
                     return True
 
             if owner and dot and left and right:
-                class_pattern, member_pattern = _member_glob(left), _member_glob(right)
+                class_pattern = _member_glob(left)
 
-                if (
-                    class_pattern
-                    and member_pattern
-                    and class_pattern.is_match(owner)
-                    and member_pattern.is_match(name)
-                ):
+                if class_pattern and class_pattern.is_match(owner) and _glob_matches(right, name):
                     return True
 
         return False
@@ -67,6 +64,47 @@ class Selection:
         """Whether a name, or a member of a class, is public."""
         return (owner is None and name in self.literals) or any(
             interface.matches(name, owner, private_method=private_method)
+            for interface in self.interfaces
+        )
+
+    def names(self, name: str) -> bool:
+        """Whether an entry is exactly this name."""
+        return name in self.literals or any(
+            name in interface.expose for interface in self.interfaces
+        )
+
+    def member_entries(self, owner: str) -> tuple[str, ...]:
+        """List the ``owner.member`` entries, including globs such as ``owner.*``."""
+        prefix = f"{owner}{_MEMBER_SEPARATOR}"
+        entries = {
+            pattern
+            for interface in self.interfaces
+            for pattern in interface.expose
+            if pattern.startswith(prefix) and pattern != prefix
+        }
+
+        return tuple(sorted(entries))
+
+    def entries_for_methods(self, owner: str, methods: frozenset[str]) -> tuple[str, ...]:
+        """List the member entries of a class that select at least one of its methods."""
+        return tuple(
+            entry
+            for entry in self.member_entries(owner)
+            if any(_selects_method(entry.partition(_MEMBER_SEPARATOR)[2], name) for name in methods)
+        )
+
+    def exposes_without_naming(self, owner: str) -> bool:
+        """Whether a broader pattern, such as ``.*``, also covers a class.
+
+        Entries that are the class name, or name one of its members, do not count.
+
+        """
+        own = {owner, *self.member_entries(owner)}
+
+        return any(
+            Interface(
+                interface.sources, tuple(entry for entry in interface.expose if entry not in own)
+            ).matches(owner, None)
             for interface in self.interfaces
         )
 
@@ -194,6 +232,19 @@ def _glob_parts(pattern: str) -> list[str]:
             parts.append(escape(char))
 
     return parts
+
+
+def _glob_matches(pattern: str, name: str) -> bool:
+    compiled = _member_glob(pattern)
+
+    return bool(compiled and compiled.is_match(name))
+
+
+def _selects_method(pattern: str, name: str) -> bool:
+    """Apply a member glob to a method, where private methods need a leading underscore."""
+    private = name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+    return (not private or pattern.startswith("_")) and _glob_matches(pattern, name)
 
 
 @_cache_pattern
