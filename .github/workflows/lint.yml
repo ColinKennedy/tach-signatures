@@ -16,10 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: privata
-            command: privata
-          - name: deadcode
-            command: deadcode src --tach-config tach.toml
           - name: Ruff
             command: ruff check .
           - name: mypy
@@ -36,3 +32,40 @@ jobs:
         with:
           python-version: "3.11"
       - run: uv run --locked ${{ matrix.command }}
+
+  privata:
+    name: privata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv run --locked privata
+
+  deadcode:
+    name: deadcode
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv run --locked deadcode src --tach-config tach.toml
+
+  colint:
+    name: colint
+    needs: [deadcode, privata]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.11"
+      - run: uv run --locked colint src tests/*.py

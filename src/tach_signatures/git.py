@@ -9,25 +9,6 @@ class CheckError(Exception):
     """Input or environment prevented a check."""
 
 
-def _run_git(
-    directory: Path, args: tuple[str, ...], data: bytes | None
-) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(
-        ["git", "-C", str(directory), *args], input=data, capture_output=True, check=False
-    )
-
-
-def _checked_output(result: subprocess.CompletedProcess[bytes]) -> bytes:
-    if result.returncode:
-        raise CheckError(result.stderr.decode(errors="replace").strip())
-
-    return result.stdout
-
-
-def _git(directory: Path, *args: str, data: bytes | None = None) -> bytes:
-    return _checked_output(_run_git(directory, args, data))
-
-
 class Snapshot:
     """The regular files of one commit or of the working tree."""
 
@@ -38,7 +19,7 @@ class Snapshot:
         self.commit = commit
         self._cache: dict[str, bytes] = {}
 
-        if commit is None:
+        if not commit:
             files = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
             self.files = {
                 name: ""
@@ -111,6 +92,25 @@ class Snapshot:
         self.load([name])
 
         return self._cache[name]
+
+
+def _run_git(
+    directory: Path, args: tuple[str, ...], data: bytes | None
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(directory), *args], input=data, capture_output=True, check=False
+    )
+
+
+def _checked_output(result: subprocess.CompletedProcess[bytes]) -> bytes:
+    if result.returncode:
+        raise CheckError(result.stderr.decode(errors="replace").strip())
+
+    return result.stdout
+
+
+def _git(directory: Path, *args: str, data: bytes | None = None) -> bytes:
+    return _checked_output(_run_git(directory, args, data))
 
 
 def repository(directory: Path) -> Path:

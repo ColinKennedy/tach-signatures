@@ -15,6 +15,7 @@ pidiff = ["pidiff>=1.7", "virtualenv>=20"]
 
 [dependency-groups]
 dev = [
+    "colint~=0.22.0",
     "lapsed>=3.4.0",
     "make-space>=0.1.0",
     "mypy>=2.5.0",
@@ -36,6 +37,8 @@ extend-exclude = ["tests/fixtures"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+# colint STY-002 puts the expected value first, which SIM300 reports as a Yoda condition.
+ignore = ["SIM300"]
 external = ["DC"]
 extend-select = ["D"]
 
@@ -49,3 +52,7 @@ strict = true
 disallow_any_explicit = true
 disallow_any_unimported = true
 disallow_any_expr = true
+
+[tool.colint]
+# Every rule is on, and warnings fail the run.
+strict = true

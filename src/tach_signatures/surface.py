@@ -19,39 +19,23 @@ from .tach import Selection
 # Finds the file and source of a module in the same snapshot.
 Lookup = Callable[[str], tuple[str, bytes] | None]
 
+
 _CONSTRUCTORS = ("__init__", "__new__")
+
+
 _PUBLIC_DUNDERS = (*_CONSTRUCTORS, "__call__")
+
+
 # Class decorators that leave the constructor alone.
 _PLAIN_DECORATORS = ("typing.final", "typing.runtime_checkable", "functools.total_ordering")
+
+
 # Bases that add neither a constructor nor members.
 _EMPTY_BASES = ("object", "builtins.object", "abc.ABC", "typing.Generic", "typing.Protocol")
 
 
-def _is_public(name: str) -> bool:
-    return name in _PUBLIC_DUNDERS or not name.startswith("_")
-
-
-def _direct_statements(node: ast.AST) -> Iterator[ast.stmt]:
-    """Flatten conditional blocks while preserving Python's definition scopes."""
-    for child in ast.iter_child_nodes(node):
-        if (
-            isinstance(
-                child,
-                (
-                    ast.AnnAssign,
-                    ast.Assign,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                    ast.FunctionDef,
-                    ast.Import,
-                    ast.ImportFrom,
-                ),
-            )
-            or type(child).__name__ == "TypeAlias"
-        ):
-            yield child  # type: ignore[misc]
-        elif isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
-            yield from _direct_statements(child)
+# Standard library exception classes with lowercase names.
+_LOWERCASE_EXCEPTIONS = ("error", "gaierror", "herror", "timeout")
 
 
 @dataclass(frozen=True)
@@ -123,27 +107,6 @@ class _Class:
                 return decorator
 
         return None
-
-
-def _keywords(node: ast.expr) -> dict[str, ast.expr]:
-    if not isinstance(node, ast.Call):
-        return {}
-
-    return {item.arg: item.value for item in node.keywords if item.arg}
-
-
-def _is_constant(node: ast.expr | None, value: bool) -> bool:
-    return isinstance(node, ast.Constant) and node.value is value
-
-
-def _subscripted(node: ast.expr) -> ast.expr:
-    return node.value if isinstance(node, ast.Subscript) else node
-
-
-def _annotated_fields(item: _Class) -> Iterator[tuple[str, ast.AnnAssign]]:
-    for node in _direct_statements(item.node):
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            yield node.target.id, node
 
 
 class _Project:
@@ -253,6 +216,187 @@ class _Project:
             pending[:0] = parents
 
         return order, complete
+
+
+class _Reader:
+    def __init__(self, project: _Project, selection: Selection) -> None:
+        self.project = project
+        self.selection = selection
+
+    def function(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef,
+        file: str,
+        imports: dict[str, str],
+        path: tuple[str, ...],
+        name: str,
+    ) -> tuple[str, Signature]:
+        names = decorator_names(node, imports)
+        accessor = next(
+            (part for part in ("setter", "deleter") if f"{node.name}.{part}" in names), ""
+        )
+        qualified = ".".join((*path, name)) + (f"@{accessor}" if accessor else "")
+
+        return qualified, callable_signature(node, file, imports, bool(path))
+
+    def class_(
+        self, item: _Class, path: tuple[str, ...], covered: bool
+    ) -> Iterator[tuple[str, Signature]]:
+        """Yield a class and its members, including inherited ones."""
+        owner = path[-1]
+        prefix = ".".join(path)
+
+        if covered:
+            bases = tuple(item.resolve(base) for base in item.node.bases)
+            display = f"class {owner}({', '.join(bases)})"
+
+            yield (
+                prefix,
+                Signature(
+                    item.module.file,
+                    item.node.lineno,
+                    owner,
+                    "class",
+                    (),
+                    None,
+                    (),
+                    display,
+                    bases=bases,
+                ),
+            )
+
+        def exposed(name: str, *, method: bool = False) -> bool:
+            public = _is_public(name)
+
+            return (covered and public) or self.selection.exposes(
+                name, owner, private_method=method and not public
+            )
+
+        claimed: set[str] = set()
+        enum = _is_enum(self.project, item)
+
+        for current in self.project.lineage(item)[0]:
+            defined: set[str] = set()
+
+            for node in _direct_statements(current.node):
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    defined.add(node.name)
+
+                    if node.name not in claimed and exposed(node.name, method=True):
+                        yield self.function(
+                            node, current.module.file, current.imports, path, node.name
+                        )
+                elif isinstance(node, ast.ClassDef):
+                    defined.add(node.name)
+
+                    if node.name not in claimed:
+                        nested = _Class(node, current.module, current.imports, current.known)
+
+                        yield from self.class_(nested, (*path, node.name), exposed(node.name))
+                else:
+                    for name in _assigned(node):
+                        defined.add(name)
+
+                        if name not in claimed and exposed(name):
+                            signature = _value(current.module.file, name, node, enum)
+
+                            yield f"{prefix}.{name}", signature
+
+            claimed |= defined
+
+        written = _written_constructors(item)
+        wanted = not written and (covered or self.selection.exposes("__init__", owner))
+
+        if wanted and "__init__" not in claimed and (made := _constructor(self.project, item)):
+            yield f"{prefix}.__init__", made
+
+    def module(self, module: _Module) -> Iterator[tuple[str, Signature]]:
+        imports: dict[str, str] = {}
+
+        for node in _direct_statements(module.tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if self.selection.exposes(node.name, None):
+                    yield self.function(node, module.file, imports, (), node.name)
+            elif isinstance(node, ast.ClassDef):
+                covered = self.selection.exposes(node.name, None)
+                item = self.project.class_(module, node)
+
+                yield from self.class_(item, (node.name,), covered)
+            elif isinstance(node, ast.Import | ast.ImportFrom):
+                names = module.import_names(node)
+                imports.update(names)
+
+                for name, target in names.items():
+                    if self.selection.exposes(name, None):
+                        yield from self.reexport(name, target)
+            else:
+                for name in _assigned(node):
+                    if self.selection.exposes(name, None):
+                        yield name, _value(module.file, name, node, False)
+
+    def reexport(self, name: str, target: str) -> Iterator[tuple[str, Signature]]:
+        """Check an imported public name against its definition."""
+        found = self.project.find(target)
+
+        if found is None:
+            return
+
+        module, node = found
+
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield self.function(node, module.file, module.imports(), (), name)
+        elif isinstance(node, ast.ClassDef):
+            yield from self.class_(self.project.class_(module, node), (name,), True)
+        else:
+            yield name, _value(module.file, name, node, False)
+
+
+def _is_public(name: str) -> bool:
+    return name in _PUBLIC_DUNDERS or not name.startswith("_")
+
+
+def _direct_statements(node: ast.AST) -> Iterator[ast.stmt]:
+    """Flatten conditional blocks while preserving Python's definition scopes."""
+    for child in ast.iter_child_nodes(node):
+        if (
+            isinstance(
+                child,
+                (
+                    ast.AnnAssign,
+                    ast.Assign,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.FunctionDef,
+                    ast.Import,
+                    ast.ImportFrom,
+                ),
+            )
+            or type(child).__name__ == "TypeAlias"
+        ):
+            yield child  # type: ignore[misc]
+        elif isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            yield from _direct_statements(child)
+
+
+def _keywords(node: ast.expr) -> dict[str, ast.expr]:
+    if not isinstance(node, ast.Call):
+        return {}
+
+    return {item.arg: item.value for item in node.keywords if item.arg}
+
+
+def _is_constant(node: ast.expr | None, value: bool) -> bool:
+    return isinstance(node, ast.Constant) and node.value is value
+
+
+def _subscripted(node: ast.expr) -> ast.expr:
+    return node.value if isinstance(node, ast.Subscript) else node
+
+
+def _annotated_fields(item: _Class) -> Iterator[tuple[str, ast.AnnAssign]]:
+    for node in _direct_statements(item.node):
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            yield node.target.id, node
 
 
 def _parse(name: str, file: str, source: bytes) -> _Module:
@@ -471,143 +615,6 @@ def _constructor(project: _Project, item: _Class) -> Signature | None:
         return _generated(item, [])
 
     return None
-
-
-class _Reader:
-    def __init__(self, project: _Project, selection: Selection) -> None:
-        self.project = project
-        self.selection = selection
-
-    def function(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-        file: str,
-        imports: dict[str, str],
-        path: tuple[str, ...],
-        name: str,
-    ) -> tuple[str, Signature]:
-        names = decorator_names(node, imports)
-        accessor = next(
-            (part for part in ("setter", "deleter") if f"{node.name}.{part}" in names), ""
-        )
-        qualified = ".".join((*path, name)) + (f"@{accessor}" if accessor else "")
-
-        return qualified, callable_signature(node, file, imports, bool(path))
-
-    def class_(
-        self, item: _Class, path: tuple[str, ...], covered: bool
-    ) -> Iterator[tuple[str, Signature]]:
-        """Yield a class and its members, including inherited ones."""
-        owner = path[-1]
-        prefix = ".".join(path)
-
-        if covered:
-            bases = tuple(item.resolve(base) for base in item.node.bases)
-            display = f"class {owner}({', '.join(bases)})"
-
-            yield (
-                prefix,
-                Signature(
-                    item.module.file,
-                    item.node.lineno,
-                    owner,
-                    "class",
-                    (),
-                    None,
-                    (),
-                    display,
-                    bases=bases,
-                ),
-            )
-
-        def exposed(name: str, *, method: bool = False) -> bool:
-            public = _is_public(name)
-
-            return (covered and public) or self.selection.exposes(
-                name, owner, private_method=method and not public
-            )
-
-        claimed: set[str] = set()
-        enum = _is_enum(self.project, item)
-
-        for current in self.project.lineage(item)[0]:
-            defined: set[str] = set()
-
-            for node in _direct_statements(current.node):
-                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                    defined.add(node.name)
-
-                    if node.name not in claimed and exposed(node.name, method=True):
-                        yield self.function(
-                            node, current.module.file, current.imports, path, node.name
-                        )
-                elif isinstance(node, ast.ClassDef):
-                    defined.add(node.name)
-
-                    if node.name not in claimed:
-                        nested = _Class(node, current.module, current.imports, current.known)
-
-                        yield from self.class_(nested, (*path, node.name), exposed(node.name))
-                else:
-                    for name in _assigned(node):
-                        defined.add(name)
-
-                        if name not in claimed and exposed(name):
-                            signature = _value(current.module.file, name, node, enum)
-
-                            yield f"{prefix}.{name}", signature
-
-            claimed |= defined
-
-        written = _written_constructors(item)
-        wanted = not written and (covered or self.selection.exposes("__init__", owner))
-
-        if wanted and "__init__" not in claimed and (made := _constructor(self.project, item)):
-            yield f"{prefix}.__init__", made
-
-    def module(self, module: _Module) -> Iterator[tuple[str, Signature]]:
-        imports: dict[str, str] = {}
-
-        for node in _direct_statements(module.tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                if self.selection.exposes(node.name, None):
-                    yield self.function(node, module.file, imports, (), node.name)
-            elif isinstance(node, ast.ClassDef):
-                covered = self.selection.exposes(node.name, None)
-                item = self.project.class_(module, node)
-
-                yield from self.class_(item, (node.name,), covered)
-            elif isinstance(node, ast.Import | ast.ImportFrom):
-                names = module.import_names(node)
-                imports.update(names)
-
-                for name, target in names.items():
-                    if self.selection.exposes(name, None):
-                        yield from self.reexport(name, target)
-            else:
-                for name in _assigned(node):
-                    if self.selection.exposes(name, None):
-                        yield name, _value(module.file, name, node, False)
-
-    def reexport(self, name: str, target: str) -> Iterator[tuple[str, Signature]]:
-        """Check an imported public name against its definition."""
-        found = self.project.find(target)
-
-        if found is None:
-            return
-
-        module, node = found
-
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            yield self.function(node, module.file, module.imports(), (), name)
-        elif isinstance(node, ast.ClassDef):
-            yield from self.class_(self.project.class_(module, node), (name,), True)
-        else:
-            yield name, _value(module.file, name, node, False)
-
-
-# Standard library exception classes with lowercase names.
-_LOWERCASE_EXCEPTIONS = ("error", "gaierror", "herror", "timeout")
 
 
 def _returned_names(module: _Module) -> dict[str, str]:

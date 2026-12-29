@@ -8,20 +8,6 @@ from tach_signatures.signatures import differences
 from tach_signatures.surface import extract
 from tach_signatures.tach import Interface, Selection
 
-
-def surface(source, *expose):
-    """Extract the public signatures of a module."""
-    selection = Selection(".", "api", (Interface(None, expose or ("C",)),), frozenset())
-    code = textwrap.dedent(source).encode()
-
-    return dict(extract(code, "api.py", selection))
-
-
-def constructor_reasons(old, new):
-    """List why changing one constructor to another breaks callers."""
-    return differences(surface(old)["C.__init__"], surface(new)["C.__init__"])
-
-
 CLASS = """
 class C:
     def __init__(self, a): pass
@@ -45,6 +31,7 @@ class Other:
     def method(self): pass
 """
 
+
 PUBLIC = {
     "C",
     "C.Nested",
@@ -57,6 +44,30 @@ PUBLIC = {
     "C.Nested.__init__",
     "C.Nested.method",
 }
+
+
+DATACLASS = """
+from dataclasses import KW_ONLY, InitVar, dataclass, field
+from typing import ClassVar
+
+@dataclass(frozen=True)
+class C:
+    a: int
+    b: int = 0
+"""
+
+
+def surface(source, *expose):
+    """Extract the public signatures of a module."""
+    selection = Selection(".", "api", (Interface(None, expose or ("C",)),), frozenset())
+    code = textwrap.dedent(source).encode()
+
+    return dict(extract(code, "api.py", selection))
+
+
+def constructor_reasons(old, new):
+    """List why changing one constructor to another breaks callers."""
+    return differences(surface(old)["C.__init__"], surface(new)["C.__init__"])
 
 
 def test_listed_class_covers_public_members():
@@ -75,19 +86,8 @@ def test_private_member_needs_its_own_entry(entry, symbol):
 
 def test_member_entry_alone_does_not_cover_the_class():
     """Listing one member does not expose the others."""
-    assert set(surface(CLASS, "C.method")) == {"C.method"}
-    assert set(surface(CLASS, "C.__init__")) == {"C.__init__"}
-
-
-DATACLASS = """
-from dataclasses import KW_ONLY, InitVar, dataclass, field
-from typing import ClassVar
-
-@dataclass(frozen=True)
-class C:
-    a: int
-    b: int = 0
-"""
+    assert {"C.method"} == set(surface(CLASS, "C.method"))
+    assert {"C.__init__"} == set(surface(CLASS, "C.__init__"))
 
 
 @pytest.mark.parametrize(

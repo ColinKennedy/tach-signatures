@@ -7,9 +7,26 @@ from enum import Enum, auto
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def expression(node: ast.AST | None) -> str | None:
-    """Write an optional syntax node back as source."""
-    return ast.unparse(node) if node is not None else None
+_CATCH_ALL = ("Exception", "BaseException")
+
+
+_BINDINGS = {
+    "staticmethod": "staticmethod",
+    "builtins.staticmethod": "staticmethod",
+    "classmethod": "classmethod",
+    "builtins.classmethod": "classmethod",
+    "property": "property",
+    "builtins.property": "property",
+    "functools.cached_property": "property",
+}
+
+
+# Decorators that change how callers use a function.
+_CALLING_DECORATORS = (
+    "abc.abstractmethod",
+    "contextlib.contextmanager",
+    "contextlib.asynccontextmanager",
+)
 
 
 class ParameterKind(Enum):
@@ -40,62 +57,6 @@ class Argument:
     def positional(self) -> bool:
         """Whether a caller can pass this by position."""
         return self.kind in {ParameterKind.POSITIONAL_ONLY, ParameterKind.POSITIONAL_OR_KEYWORD}
-
-
-def _argument(node: ast.arg, kind: ParameterKind, default: ast.expr | None = None) -> Argument:
-    annotation = expression(node.annotation) or node.type_comment
-
-    return Argument(node.arg, kind, expression(default), annotation)
-
-
-def _arguments(args: ast.arguments) -> tuple[Argument, ...]:
-    positional = args.posonlyargs + args.args
-    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
-    result = [
-        _argument(
-            arg,
-            ParameterKind.POSITIONAL_ONLY
-            if index < len(args.posonlyargs)
-            else ParameterKind.POSITIONAL_OR_KEYWORD,
-            default,
-        )
-        for index, (arg, default) in enumerate(zip(positional, defaults, strict=True))
-    ]
-
-    if args.vararg:
-        result.append(_argument(args.vararg, ParameterKind.VAR_POSITIONAL))
-
-    result.extend(
-        _argument(arg, ParameterKind.KEYWORD_ONLY, default)
-        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
-    )
-
-    if args.kwarg:
-        result.append(_argument(args.kwarg, ParameterKind.VAR_KEYWORD))
-
-    return tuple(result)
-
-
-def _is_generator(function: Function) -> bool:
-    pending: list[ast.AST] = list(function.body)
-
-    while pending:
-        node = pending.pop()
-
-        if isinstance(node, (ast.Yield, ast.YieldFrom)):
-            return True
-
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            pending.extend(ast.iter_child_nodes(node))
-
-    return False
-
-
-def _positional_contract(arg: Argument, hidden: tuple[ParameterKind, ...]) -> tuple[object, ...]:
-    unnamed = arg.kind == ParameterKind.POSITIONAL_ONLY or arg.kind in hidden
-    name = "" if unnamed else arg.name
-
-    return arg.kind, name, arg.default, arg.annotation
 
 
 @dataclass(frozen=True)
@@ -143,31 +104,6 @@ class Signature:
             tuple(sorted(self.bases)),
             self.raises,
         )
-
-
-_CATCH_ALL = ("Exception", "BaseException")
-
-
-def _last_name(node: ast.expr, imports: dict[str, str]) -> str | None:
-    """Name an exception class so that the way it was imported does not matter."""
-    if isinstance(node, ast.Call):
-        node = node.func
-
-    if not isinstance(node, (ast.Name, ast.Attribute)):
-        return None
-
-    first, dot, rest = ast.unparse(node).partition(".")
-
-    return (imports.get(first, first) + dot + rest).rpartition(".")[2]
-
-
-def _handled_types(handler: ast.ExceptHandler, imports: dict[str, str]) -> set[str]:
-    if handler.type is None:
-        return {"BaseException"}
-
-    nodes = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-
-    return {name for node in nodes if (name := _last_name(node, imports))}
 
 
 class _Raises:
@@ -251,6 +187,98 @@ class _Raises:
             self.visit(child, caught)
 
 
+@dataclass(frozen=True)
+class _CallShape:
+    positional: tuple[Argument, ...]
+    keywords: dict[str, Argument]
+    required: frozenset[str]
+    blocked: frozenset[str]
+    star: bool
+
+
+def expression(node: ast.AST | None) -> str | None:
+    """Write an optional syntax node back as source."""
+    return ast.unparse(node) if node is not None else None
+
+
+def _argument(node: ast.arg, kind: ParameterKind, default: ast.expr | None = None) -> Argument:
+    annotation = expression(node.annotation) or node.type_comment
+
+    return Argument(node.arg, kind, expression(default), annotation)
+
+
+def _arguments(args: ast.arguments) -> tuple[Argument, ...]:
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    result = [
+        _argument(
+            arg,
+            ParameterKind.POSITIONAL_ONLY
+            if index < len(args.posonlyargs)
+            else ParameterKind.POSITIONAL_OR_KEYWORD,
+            default,
+        )
+        for index, (arg, default) in enumerate(zip(positional, defaults, strict=True))
+    ]
+
+    if args.vararg:
+        result.append(_argument(args.vararg, ParameterKind.VAR_POSITIONAL))
+
+    result.extend(
+        _argument(arg, ParameterKind.KEYWORD_ONLY, default)
+        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    )
+
+    if args.kwarg:
+        result.append(_argument(args.kwarg, ParameterKind.VAR_KEYWORD))
+
+    return tuple(result)
+
+
+def _is_generator(function: Function) -> bool:
+    pending: list[ast.AST] = list(function.body)
+
+    while pending:
+        node = pending.pop()
+
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return True
+
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(node))
+
+    return False
+
+
+def _positional_contract(arg: Argument, hidden: tuple[ParameterKind, ...]) -> tuple[object, ...]:
+    unnamed = arg.kind == ParameterKind.POSITIONAL_ONLY or arg.kind in hidden
+    name = "" if unnamed else arg.name
+
+    return arg.kind, name, arg.default, arg.annotation
+
+
+def _last_name(node: ast.expr, imports: dict[str, str]) -> str | None:
+    """Name an exception class so that the way it was imported does not matter."""
+    if isinstance(node, ast.Call):
+        node = node.func
+
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return None
+
+    first, dot, rest = ast.unparse(node).partition(".")
+
+    return (imports.get(first, first) + dot + rest).rpartition(".")[2]
+
+
+def _handled_types(handler: ast.ExceptHandler, imports: dict[str, str]) -> set[str]:
+    if handler.type is None:
+        return {"BaseException"}
+
+    nodes = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+
+    return {name for node in nodes if (name := _last_name(node, imports))}
+
+
 def raised_by(node: Function, imports: dict[str, str]) -> tuple[str, ...]:
     """List the exceptions a function itself raises and does not catch."""
     collector = _Raises(imports)
@@ -271,23 +299,6 @@ def decorator_names(node: Function, imports: dict[str, str]) -> set[str]:
         names.add(imports.get(first, first) + dot + rest)
 
     return names
-
-
-_BINDINGS = {
-    "staticmethod": "staticmethod",
-    "builtins.staticmethod": "staticmethod",
-    "classmethod": "classmethod",
-    "builtins.classmethod": "classmethod",
-    "property": "property",
-    "builtins.property": "property",
-    "functools.cached_property": "property",
-}
-# Decorators that change how callers use a function.
-_CALLING_DECORATORS = (
-    "abc.abstractmethod",
-    "contextlib.contextmanager",
-    "contextlib.asynccontextmanager",
-)
 
 
 def callable_signature(
@@ -333,15 +344,6 @@ def callable_signature(
         tuple(sorted(names - _BINDINGS.keys())),
         raises=raised_by(node, imports),
     )
-
-
-@dataclass(frozen=True)
-class _CallShape:
-    positional: tuple[Argument, ...]
-    keywords: dict[str, Argument]
-    required: frozenset[str]
-    blocked: frozenset[str]
-    star: bool
 
 
 def _call_shape(args: tuple[Argument, ...], count: int) -> _CallShape | None:

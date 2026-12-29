@@ -5,13 +5,70 @@ import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from pathlib import PurePosixPath
 from typing import TypeVar, cast
 
 from regex_rs import Regex, RegexError, escape
 
 from .git import CheckError, Snapshot
+
+_Pattern = TypeVar("_Pattern", bound=Regex | None)
+
+
+@dataclass(frozen=True)
+class Interface:
+    """One ``[[interfaces]]`` entry from a Tach configuration."""
+
+    sources: tuple[str, ...] | None
+    expose: tuple[str, ...]
+
+    def matches(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
+        """Whether this entry exposes a name, or a member of a class."""
+        for pattern in self.expose:
+            left, dot, right = pattern.partition(".")
+
+            if private_method:
+                if pattern == name:
+                    return True
+
+                if not right.startswith("_"):
+                    continue
+            else:
+                bare = _regex(pattern)
+
+                if bare and bare.is_match(name):
+                    return True
+
+            if owner and dot and left and right:
+                class_pattern, member_pattern = _member_glob(left), _member_glob(right)
+
+                if (
+                    class_pattern
+                    and member_pattern
+                    and class_pattern.is_match(owner)
+                    and member_pattern.is_match(name)
+                ):
+                    return True
+
+        return False
+
+
+@dataclass(frozen=True)
+class Selection:
+    """The names that Tach exposes from one module."""
+
+    root: str
+    module: str
+    interfaces: tuple[Interface, ...]
+    literals: frozenset[str]
+
+    def exposes(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
+        """Whether a name, or a member of a class, is public."""
+        return (owner is None and name in self.literals) or any(
+            interface.matches(name, owner, private_method=private_method)
+            for interface in self.interfaces
+        )
 
 
 def config_path(parent: str, value: str) -> str:
@@ -57,8 +114,11 @@ def _relative(file: str, root: str) -> str | None:
     return None
 
 
-def _closest_root(file: str, roots: tuple[str, ...]) -> str | None:
-    return next((root for root in roots if _relative(file, root) is not None), None)
+def _closest_root(file: str, roots: tuple[str, ...]) -> tuple[str, str] | None:
+    """Pick the first root holding a file, with the file's path under it."""
+    return next(
+        ((root, path) for root in roots if (path := _relative(file, root)) is not None), None
+    )
 
 
 def _root_order(root: str) -> tuple[int, str]:
@@ -66,18 +126,12 @@ def _root_order(root: str) -> tuple[int, str]:
 
 
 def _module_name(file: str) -> str:
-    if file == "__init__.py":
-        return ""
+    parts = file.removesuffix(".py").split("/")
 
-    if file.endswith("/__init__.py"):
-        file = file.removesuffix("/__init__.py")
-    else:
-        file = file.removesuffix(".py")
+    if parts[-1] == "__init__":
+        del parts[-1]
 
-    return file.replace("/", ".")
-
-
-_Pattern = TypeVar("_Pattern", bound=Regex | None)
+    return ".".join(parts)
 
 
 def _cache_pattern(function: Callable[[str], _Pattern]) -> Callable[[str], _Pattern]:
@@ -148,54 +202,20 @@ def _member_glob(pattern: str) -> Regex | None:
     return _regex("".join(_glob_parts(pattern)) + "$")
 
 
-@dataclass(frozen=True)
-class Interface:
-    """One ``[[interfaces]]`` entry from a Tach configuration."""
-
-    sources: tuple[str, ...] | None
-    expose: tuple[str, ...]
-
-    def matches(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
-        """Whether this entry exposes a name, or a member of a class."""
-        for pattern in self.expose:
-            left, dot, right = pattern.partition(".")
-
-            if private_method:
-                if pattern == name:
-                    return True
-
-                if not right.startswith("_"):
-                    continue
-            else:
-                bare = _regex(pattern)
-
-                if bare and bare.is_match(name):
-                    return True
-
-            if owner and dot and left and right:
-                class_pattern, member_pattern = _member_glob(left), _member_glob(right)
-
-                if (
-                    class_pattern
-                    and member_pattern
-                    and class_pattern.is_match(owner)
-                    and member_pattern.is_match(name)
-                ):
-                    return True
-
-        return False
-
-
-def _interfaces(data: dict[str, object], domain: str | None = None) -> tuple[Interface, ...]:
+def _interfaces(
+    data: dict[str, object], resolve: Callable[[str], str] = str
+) -> tuple[Interface, ...]:
     entries = data.get("interfaces")
 
     if not isinstance(entries, list):
         return ()
 
-    return _parse_interfaces(entries, domain)
+    return _parse_interfaces(entries, resolve)
 
 
-def _parse_interfaces(entries: list[object], domain: str | None) -> tuple[Interface, ...]:
+def _parse_interfaces(
+    entries: list[object], resolve: Callable[[str], str]
+) -> tuple[Interface, ...]:
     result = []
 
     for entry in entries:
@@ -210,8 +230,8 @@ def _parse_interfaces(entries: list[object], domain: str | None) -> tuple[Interf
         raw = fields.get("from")
         sources = _strings(raw) if isinstance(raw, list) else None
 
-        if sources is not None and domain is not None:
-            sources = tuple(_resolve_domain_module(domain, source) for source in sources)
+        if sources:
+            sources = tuple(resolve(source) for source in sources)
 
         result.append(Interface(sources, expose))
 
@@ -223,23 +243,6 @@ def _resolve_domain_module(domain: str, source: str) -> str:
         return source[2:]
 
     return ".".join(filter(None, (domain, source)))
-
-
-@dataclass(frozen=True)
-class Selection:
-    """The names that Tach exposes from one module."""
-
-    root: str
-    module: str
-    interfaces: tuple[Interface, ...]
-    literals: frozenset[str]
-
-    def exposes(self, name: str, owner: str | None, *, private_method: bool = False) -> bool:
-        """Whether a name, or a member of a class, is public."""
-        return (owner is None and name in self.literals) or any(
-            interface.matches(name, owner, private_method=private_method)
-            for interface in self.interfaces
-        )
 
 
 def selections(tree: Snapshot, config: str) -> dict[str, Selection]:
@@ -264,34 +267,31 @@ def selections(tree: Snapshot, config: str) -> dict[str, Selection]:
     root_interfaces = _interfaces(data)
     all_interfaces = list(root_interfaces)
     domains = {
-        file: [root for root in roots if _relative(file, root) is not None]
+        file: [path for root in roots if (path := _relative(file, root)) is not None]
         for file in tree.files
         if PurePosixPath(file).name == "tach.domain.toml"
     }
-    tree.load([file for file, matching_roots in domains.items() if matching_roots])
+    tree.load([file for file, paths in domains.items() if paths])
 
-    for file, matching_roots in domains.items():
-        if not matching_roots:
+    for file, paths in domains.items():
+        if not paths:
             continue
 
         domain_data = table(tree, file)
 
-        for domain_source_root in matching_roots:
-            path = _relative(file, domain_source_root)
-            assert path is not None
-            directory = path.rpartition("/")[0]
-            all_interfaces.extend(_interfaces(domain_data, directory.replace("/", ".")))
+        for path in paths:
+            domain = path.rpartition("/")[0].replace("/", ".")
+            all_interfaces.extend(_interfaces(domain_data, partial(_resolve_domain_module, domain)))
 
     selected = {}
 
     for file in tree.files:
-        root = _closest_root(file, roots)
+        closest = _closest_root(file, roots)
 
-        if root is None or not file.endswith(".py"):
+        if not closest or not file.endswith(".py"):
             continue
 
-        path = _relative(file, root)
-        assert path is not None
+        root, path = closest
         module = _module_name(path)
         adopted = tuple(
             rule

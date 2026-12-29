@@ -7,10 +7,10 @@ from tach_signatures.surface import extract
 from tach_signatures.tach import Interface, Selection
 
 
-def body(text):
+def body(source):
     """Extract the public signatures of a module."""
     selection = Selection(".", "api", (Interface(None, (".*",)),), frozenset())
-    found = [signature for _, signature in extract(text.encode(), "api.py", selection)]
+    found = [signature for _, signature in extract(source, "api.py", selection)]
 
     return [item for item in found if item.kind != "class" and item.name != "__init__"]
 
@@ -30,7 +30,9 @@ def body(text):
 )
 def test_compatible_signatures(old, new):
     """Compatible edits produce no reasons."""
-    assert not differences(body(f"def {old}: pass")[0], body(f"def {new}: pass")[0])
+    assert not differences(
+        body(f"def {old}: pass".encode())[0], body(f"def {new}: pass".encode())[0]
+    )
 
 
 @pytest.mark.parametrize(
@@ -53,21 +55,21 @@ def test_compatible_signatures(old, new):
 )
 def test_breaking_signatures(old, new):
     """Breaking edits produce a reason."""
-    assert differences(body(f"def {old}: pass")[0], body(f"def {new}: pass")[0])
+    assert differences(body(f"def {old}: pass".encode())[0], body(f"def {new}: pass".encode())[0])
 
 
 def test_execution_and_binding_changes():
     """Changing how a function is run or bound is breaking."""
-    assert differences(body("async def f(): pass")[0], body("def f(): pass")[0])
-    assert differences(body("def f(): yield 1")[0], body("def f(): pass")[0])
-    old = body("class C:\n @staticmethod\n def f(x): pass")[0]
-    new = body("class C:\n @classmethod\n def f(cls, x): pass")[0]
+    assert differences(body(b"async def f(): pass")[0], body(b"def f(): pass")[0])
+    assert differences(body(b"def f(): yield 1")[0], body(b"def f(): pass")[0])
+    old = body(b"class C:\n @staticmethod\n def f(x): pass")[0]
+    new = body(b"class C:\n @classmethod\n def f(cls, x): pass")[0]
     assert differences(old, new)
-    renamed = body("class C:\n @classmethod\n def f(receiver, x): pass")[0]
+    renamed = body(b"class C:\n @classmethod\n def f(receiver, x): pass")[0]
     assert not differences(new, renamed)
 
 
 def test_nested_function_is_not_public_even_if_a_bare_pattern_matches():
     """Functions inside functions are never public."""
-    result = body("if True:\n def f():\n  def local(a): pass\n")
-    assert [signature.name for signature in result] == ["f"]
+    result = body(b"if True:\n def f():\n  def local(a): pass\n")
+    assert ["f"] == [signature.name for signature in result]

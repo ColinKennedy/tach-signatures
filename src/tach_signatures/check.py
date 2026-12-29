@@ -82,12 +82,17 @@ def _signatures(
     return result
 
 
+def _closest(before: Signature, candidates: list[Signature]) -> Signature:
+    """Pick the candidate with the fewest breaking differences, preferring the first."""
+
+    def change_count(after: Signature) -> int:
+        return len(differences(before, after))
+
+    return min(candidates, key=change_count)
+
+
 def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]:
     """Find public API changes between two snapshots."""
-
-    def change_count(result: tuple[list[str], Signature]) -> int:
-        return len(result[0])
-
     findings = []
 
     for config in _config_files(base, head, configs):
@@ -134,8 +139,8 @@ def compare(base: Snapshot, head: Snapshot, configs: list[str]) -> list[Finding]
 
                 for group in groups:
                     if group:
-                        comparisons = [(differences(before, after), after) for after in group]
-                        reasons, after = min(comparisons, key=change_count)
+                        after = _closest(before, group)
+                        reasons = differences(before, after)
                     else:
                         after = candidates[0]
                         reasons = ["implementation signature removed"]
